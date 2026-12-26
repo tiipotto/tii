@@ -57,6 +57,10 @@ pub enum RequestHeadParsingError {
   /// The web socket frame opcode was invalid.
   InvalidWebSocketOpcode,
   UnexpectedWebSocketOpcode,
+  /// The web socket frame header was invalid.
+  InvalidWebSocketFrame,
+  /// The web socket message exceeded the maximum size of the receiver.
+  WebSocketMessageTooBig,
   WebSocketClosedDuringPendingMessage,
   WebSocketTextMessageIsNotUtf8(Vec<u8>),
 }
