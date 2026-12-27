@@ -1,8 +1,8 @@
 use crate::mock_stream::MockStream;
 use std::io::ErrorKind;
 use tii::{
-  RequestContext, ServerBuilder, TiiResult, WebsocketEndpoint, WebsocketMessage, WebsocketReceiver,
-  WebsocketSender,
+  RequestContext, ServerBuilder, TiiError, TiiResult, WebsocketEndpoint, WebsocketError,
+  WebsocketMessage, WebsocketReceiver, WebsocketSender,
 };
 
 mod mock_stream;
@@ -80,14 +80,14 @@ fn echo_max_4_bytes(
 fn test_huge_frame_length_is_rejected() {
   let (result, sent) = exchange(echo, &[frame_head(0x82, 1 << 40)]);
   assert_eq!(sent, close_frame(1009));
-  assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+  assert!(matches!(result, Err(TiiError::Websocket(WebsocketError::MessageTooBig))));
 }
 
 #[test]
 fn test_frame_length_with_top_bit_is_rejected() {
   let (result, sent) = exchange(echo, &[frame_head(0x82, 1 << 63)]);
   assert_eq!(sent, close_frame(1002));
-  assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+  assert!(matches!(result, Err(TiiError::Websocket(WebsocketError::InvalidFrame))));
 }
 
 #[test]

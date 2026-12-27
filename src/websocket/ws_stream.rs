@@ -1,13 +1,15 @@
 //! Provides functionality for working with a WebSocket stream.
 
-use crate::websocket::frame::{Frame, Opcode, MESSAGE_TOO_BIG};
-use crate::websocket::message::WebsocketMessage;
-use std::collections::VecDeque;
-
 use crate::stream::ConnectionStream;
-use crate::tii_error::{RequestHeadParsingError, TiiError, TiiResult};
+use crate::tii_error::WebsocketError::{
+  InvalidFrame, MessageTooBig, TextMessageIsNotUtf8, UnexpectedOpcode,
+};
+use crate::tii_error::{TiiError, TiiResult};
 use crate::util::{unwrap_poison, unwrap_some};
-use crate::{error_log, trace_log, warn_log};
+use crate::websocket::frame::{Frame, Opcode};
+use crate::websocket::message::WebsocketMessage;
+use crate::{error_log, trace_log, warn_log, WebsocketCloseCode};
+use std::collections::VecDeque;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
@@ -204,7 +206,7 @@ impl WebsocketReceiver {
     self
       .max_message_size
       .checked_sub(buffered)
-      .ok_or(MESSAGE_TOO_BIG)
+      .ok_or(TiiError::Websocket(MessageTooBig))
       .inspect_err(|err| self.on_read_error(err))
   }
 
@@ -342,15 +344,15 @@ impl WebsocketReceiver {
           message
             .payload
             .try_reserve(frame.payload.len())
-            .map_err(|_| MESSAGE_TOO_BIG)
+            .map_err(|_| TiiError::Websocket(MessageTooBig))
             .inspect_err(|err| self.on_read_error(err))?;
           message.payload.extend_from_slice(&frame.payload);
           message
         }
-        (Some(_), _) => return Err(RequestHeadParsingError::UnexpectedWebSocketOpcode.into()),
+        (Some(_), _) => return Err(TiiError::Websocket(UnexpectedOpcode)),
         (None, _) => {
           self.guard.closed.store(true, SeqCst);
-          return Err(RequestHeadParsingError::UnexpectedWebSocketOpcode.into());
+          return Err(TiiError::Websocket(UnexpectedOpcode));
         }
       };
       if fin {
@@ -365,30 +367,21 @@ impl WebsocketReceiver {
 
     let payload = String::from_utf8(message.payload).map_err(|e| {
       self.guard.closed.store(true, SeqCst);
-      TiiError::RequestHeadParsing(RequestHeadParsingError::WebSocketTextMessageIsNotUtf8(
-        e.into_bytes(),
-      ))
+      TiiError::Websocket(TextMessageIsNotUtf8(e.into_bytes()))
     })?;
     Ok(Some(WebsocketMessage::Text(payload)))
   }
 
   fn on_read_error(&mut self, err: &TiiError) {
-    const CLOSE_PROTOCOL_ERROR: u16 = 1002;
-    const CLOSE_MESSAGE_TOO_BIG: u16 = 1009;
-
     self.state = None;
     error_log!("WebsocketReceiver::read_next_frame error: {}", err);
-    let code = match err {
-      TiiError::RequestHeadParsing(RequestHeadParsingError::InvalidWebSocketFrame) => {
-        Some(CLOSE_PROTOCOL_ERROR)
-      }
-      TiiError::RequestHeadParsing(RequestHeadParsingError::WebSocketMessageTooBig) => {
-        Some(CLOSE_MESSAGE_TOO_BIG)
-      }
+    let status = match err {
+      TiiError::Websocket(InvalidFrame) => Some(WebsocketCloseCode::ProtocolError),
+      TiiError::Websocket(MessageTooBig) => Some(WebsocketCloseCode::MessageTooBig),
       _ => None,
     };
-    if let Some(code) = code {
-      if let Err(e) = self.guard.close(Some(&code.to_be_bytes())) {
+    if let Some(status) = status {
+      if let Err(e) = self.guard.close(Some(&status.code().to_be_bytes())) {
         warn_log!("WebsocketReceiver::read_next_frame error sending Close: {}", e);
       }
     }

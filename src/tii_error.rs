@@ -2,16 +2,13 @@
 //! TODO docs before release
 #![allow(missing_docs)]
 
-use crate::HttpHeaderName;
-use crate::HttpMethod;
-use crate::HttpVersion;
-use crate::Response;
+use crate::{HttpHeaderName, HttpMethod, HttpVersion, Response};
 use std::any::TypeId;
 use std::error::Error;
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::Hash;
-use std::io;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::str::Utf8Error;
 
 pub type TiiResult<T> = Result<T, TiiError>;
 
@@ -54,15 +51,6 @@ pub enum RequestHeadParsingError {
   InvalidQueryString(String),
   /// An error occurred during the WebSocket handshake.
   MissingSecWebSocketKeyHeader,
-  /// The web socket frame opcode was invalid.
-  InvalidWebSocketOpcode,
-  UnexpectedWebSocketOpcode,
-  /// The web socket frame header was invalid.
-  InvalidWebSocketFrame,
-  /// The web socket message exceeded the maximum size of the receiver.
-  WebSocketMessageTooBig,
-  WebSocketClosedDuringPendingMessage,
-  WebSocketTextMessageIsNotUtf8(Vec<u8>),
 }
 
 impl Display for RequestHeadParsingError {
@@ -72,6 +60,28 @@ impl Display for RequestHeadParsingError {
   }
 }
 impl Error for RequestHeadParsingError {}
+
+/// Errors while receiving WebSocket frames and messages after the handshake.
+#[derive(Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum WebsocketError {
+  InvalidOpcode,
+  UnexpectedOpcode,
+  InvalidFrame,
+  InvalidControlFrame,
+  IncompleteCloseStatusCode,
+  InvalidCloseStatusCode(u16),
+  InvalidCloseReason(Utf8Error),
+  TextMessageIsNotUtf8(Vec<u8>),
+  MessageTooBig,
+}
+
+impl Display for WebsocketError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    Debug::fmt(self, f)
+  }
+}
+impl Error for WebsocketError {}
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -139,6 +149,7 @@ impl Error for TypeSystemError {}
 #[non_exhaustive]
 pub enum TiiError {
   RequestHeadParsing(RequestHeadParsingError),
+  Websocket(WebsocketError),
   UserError(UserError),
   InvalidPathError(InvalidPathError),
   IO(io::Error),
@@ -158,13 +169,14 @@ impl TiiError {
   pub fn kind(&self) -> ErrorKind {
     match self {
       TiiError::IO(io) => io.kind(),
-      TiiError::RequestHeadParsing(_) => ErrorKind::InvalidData,
+      TiiError::RequestHeadParsing(_) | TiiError::Websocket(_) => ErrorKind::InvalidData,
       _ => ErrorKind::Other,
     }
   }
   pub fn downcast_mut<T: Error + Send + 'static>(&mut self) -> Option<&mut T> {
     match self {
       TiiError::IO(err) => (err as &mut dyn Error).downcast_mut::<T>(),
+      TiiError::Websocket(err) => <dyn Error>::downcast_mut(err),
       TiiError::RequestHeadParsing(err) => (err as &mut dyn Error).downcast_mut::<T>(),
       TiiError::UserError(err) => (err as &mut dyn Error).downcast_mut::<T>(),
       TiiError::InvalidPathError(err) => (err as &mut dyn Error).downcast_mut::<T>(),
@@ -176,6 +188,7 @@ impl TiiError {
   pub fn downcast_ref<T: Error + Send + 'static>(&self) -> Option<&T> {
     match self {
       TiiError::IO(err) => (err as &dyn Error).downcast_ref::<T>(),
+      TiiError::Websocket(err) => <dyn Error>::downcast_ref(err),
       TiiError::RequestHeadParsing(err) => (err as &dyn Error).downcast_ref::<T>(),
       TiiError::UserError(err) => (err as &dyn Error).downcast_ref::<T>(),
       TiiError::InvalidPathError(err) => (err as &dyn Error).downcast_ref::<T>(),
@@ -186,6 +199,7 @@ impl TiiError {
   pub fn into_inner(self) -> Box<dyn Error + Send + Sync + 'static> {
     match self {
       TiiError::IO(err) => Box::new(err) as Box<dyn Error + Send + Sync>,
+      TiiError::Websocket(err) => Box::new(err),
       TiiError::RequestHeadParsing(err) => Box::new(err) as Box<dyn Error + Send + Sync>,
       TiiError::UserError(err) => Box::new(err) as Box<dyn Error + Send + Sync>,
       TiiError::InvalidPathError(err) => Box::new(err) as Box<dyn Error + Send + Sync>,
@@ -199,6 +213,7 @@ impl Display for TiiError {
   fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       TiiError::IO(err) => Display::fmt(err, f),
+      TiiError::Websocket(err) => Display::fmt(err, f),
       TiiError::RequestHeadParsing(err) => Display::fmt(err, f),
       TiiError::UserError(err) => Display::fmt(err, f),
       TiiError::InvalidPathError(err) => Display::fmt(err, f),
@@ -220,6 +235,10 @@ where
     };
     dyn_box = match dyn_box.downcast::<RequestHeadParsingError>() {
       Ok(err) => return TiiError::RequestHeadParsing(*err),
+      Err(err) => err,
+    };
+    dyn_box = match dyn_box.downcast::<WebsocketError>() {
+      Ok(err) => return TiiError::Websocket(*err),
       Err(err) => err,
     };
 
