@@ -599,6 +599,7 @@ impl DefaultRouter {
     &self,
     stream: &dyn ConnectionStream,
     request: &mut RequestContext,
+    max_message_size: usize,
   ) -> TiiResult<RouterWebSocketServingResponse> {
     //TODO this fn is too long and has significant duplicate parts with normal http serving.
     //TODO consolidate both impls and split it into smaller sub fn's
@@ -671,7 +672,7 @@ impl DefaultRouter {
 
           resp.write_to(request.id(), HttpVersion::Http11, stream)?; //Errors here are fatal
 
-          let (sender, receiver) = crate::new_web_socket_stream(stream);
+          let (sender, receiver) = crate::new_web_socket_stream(stream, max_message_size);
           handler.handler.serve(request, receiver, sender)?;
           Ok(RouterWebSocketServingResponse::HandledWithProtocolSwitch)
         }
@@ -830,8 +831,9 @@ impl Router for DefaultRouter {
     &self,
     stream: &dyn ConnectionStream,
     request: &mut RequestContext,
+    max_message_size: usize,
   ) -> TiiResult<RouterWebSocketServingResponse> {
-    self.serve_ws(stream, request)
+    self.serve_ws(stream, request, max_message_size)
   }
 }
 
@@ -847,7 +849,8 @@ where
     &self,
     stream: &dyn ConnectionStream,
     request: &mut RequestContext,
+    max_message_size: usize,
   ) -> TiiResult<RouterWebSocketServingResponse> {
-    Arc::as_ref(self).serve_websocket(stream, request)
+    Arc::as_ref(self).serve_websocket(stream, request, max_message_size)
   }
 }

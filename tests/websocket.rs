@@ -1,8 +1,8 @@
 use crate::mock_stream::MockStream;
 use std::io::ErrorKind;
 use tii::{
-  RequestContext, ServerBuilder, TiiError, TiiResult, WebsocketEndpoint, WebsocketError,
-  WebsocketMessage, WebsocketReceiver, WebsocketSender,
+  RequestContext, Server, ServerBuilder, TiiError, TiiResult, WebsocketError, WebsocketMessage,
+  WebsocketReceiver, WebsocketSender,
 };
 
 mod mock_stream;
@@ -34,14 +34,13 @@ fn close_frame(code: u16) -> Vec<u8> {
   vec![0x88, 2, hi, lo]
 }
 
+fn echo_server() -> ServerBuilder {
+  ServerBuilder::default().router(|rt| rt.ws_route_get("/ws", echo)).expect("WebSocket route")
+}
+
 /// Sends the client frames after the handshake.
 /// Returns the result of the connection and everything the server sent after the handshake.
-fn exchange(
-  handler: impl WebsocketEndpoint + 'static,
-  client_frames: &[Vec<u8>],
-) -> (TiiResult<()>, Vec<u8>) {
-  let server =
-    ServerBuilder::default().router(|rt| rt.ws_route_get("/ws", handler)).expect("ERR").build();
+fn exchange(server: &Server, client_frames: &[Vec<u8>]) -> (TiiResult<()>, Vec<u8>) {
   let mut data = b"GET /ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
     .to_vec();
@@ -78,14 +77,14 @@ fn echo_max_4_bytes(
 
 #[test]
 fn test_huge_frame_length_is_rejected() {
-  let (result, sent) = exchange(echo, &[frame_head(0x82, 1 << 40)]);
+  let (result, sent) = exchange(&echo_server().build(), &[frame_head(0x82, 1 << 40)]);
   assert_eq!(sent, close_frame(1009));
   assert!(matches!(result, Err(TiiError::Websocket(WebsocketError::MessageTooBig))));
 }
 
 #[test]
 fn test_frame_length_with_top_bit_is_rejected() {
-  let (result, sent) = exchange(echo, &[frame_head(0x82, 1 << 63)]);
+  let (result, sent) = exchange(&echo_server().build(), &[frame_head(0x82, 1 << 63)]);
   assert_eq!(sent, close_frame(1002));
   assert!(matches!(result, Err(TiiError::Websocket(WebsocketError::InvalidFrame))));
 }
@@ -93,16 +92,17 @@ fn test_frame_length_with_top_bit_is_rejected() {
 #[test]
 fn test_fragments_exceeding_the_default_limit_are_rejected() {
   let frames = [frame(0x02, &vec![0; 1024 * 1024]), frame_head(0x00, 16 * 1024 * 1024)];
-  let (result, sent) = exchange(echo, &frames);
+  let (result, sent) = exchange(&echo_server().build(), &frames);
   assert_eq!(sent, close_frame(1009));
-  assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+  assert_eq!(result.expect_err("oversized message").kind(), ErrorKind::InvalidData);
 }
 
 #[test]
 fn test_configured_limit() {
+  let server = echo_server().with_max_websocket_message_size(4).build();
   // The limit is inclusive, applies per message and does not count control frames.
   let (result, sent) = exchange(
-    echo_max_4_bytes,
+    &server,
     &[
       frame(0x82, b"1234"),
       frame(0x02, b"12"),
@@ -112,14 +112,18 @@ fn test_configured_limit() {
       frame(0x88, b"\x03\xe8goodbye"),
     ],
   );
-  result.unwrap();
+  result.expect("messages at the limit");
   assert_eq!(sent, b"\x82\x041234\x8a\x05ping!\x82\x041234\x88\x09\x03\xe8goodbye");
 
-  let (result, sent) = exchange(echo_max_4_bytes, &[frame(0x82, b"12345")]);
+  let (result, sent) = exchange(&server, &[frame(0x82, b"12345")]);
   assert_eq!(sent, close_frame(1009));
-  assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+  assert_eq!(result.expect_err("server limit").kind(), ErrorKind::InvalidData);
 
-  let (result, sent) = exchange(echo_max_4_bytes, &[frame(0x02, b"1234"), frame(0x80, b"5")]);
+  let server = ServerBuilder::builder(|builder| {
+    builder.with_max_websocket_message_size(5).router(|rt| rt.ws_route_get("/ws", echo_max_4_bytes))
+  })
+  .expect("server with receiver override");
+  let (result, sent) = exchange(&server, &[frame(0x02, b"1234"), frame(0x80, b"5")]);
   assert_eq!(sent, close_frame(1009));
-  assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+  assert_eq!(result.expect_err("receiver limit").kind(), ErrorKind::InvalidData);
 }

@@ -86,9 +86,10 @@ impl WebSocketGuard {
 #[repr(transparent)]
 pub struct WebsocketSender(Arc<WebSocketGuard>);
 
-/// Creates a new WebSocket receiver sender pair.
+/// Creates a WebSocket pair with a byte limit per incoming message.
 pub fn new_web_socket_stream(
   connection: &dyn ConnectionStream,
+  max_message_size: usize,
 ) -> (WebsocketSender, WebsocketReceiver) {
   let guard = Arc::new(WebSocketGuard {
     closed: AtomicBool::new(false),
@@ -102,7 +103,7 @@ pub fn new_web_socket_stream(
   let receiver = WebsocketReceiver {
     guard,
     state: None,
-    max_message_size: WebsocketReceiver::DEFAULT_MAX_MESSAGE_SIZE,
+    max_message_size: WebsocketReceiver::clamp_message_size(max_message_size),
     cursor: Default::default(),
     unhandled_messages: Default::default(),
   };
@@ -188,17 +189,19 @@ pub enum ReadMessageTimeoutResult {
 }
 
 impl WebsocketReceiver {
-  const DEFAULT_MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+  fn clamp_message_size(size: usize) -> usize {
+    size.min(isize::MAX.cast_unsigned())
+  }
 
   #[cfg(feature = "extras")]
   pub(crate) fn read_timeout(&self) -> TiiResult<Option<Duration>> {
     Ok(self.guard.stream.get_read_timeout()?)
   }
 
-  /// Sets the byte limit per incoming message (default: 16 MiB), including all fragments.
+  /// Overrides the byte limit per incoming message, including all fragments.
   /// The limit applies to the current message. Exceeding it triggers Close 1009.
   pub fn set_max_message_size(&mut self, size: usize) {
-    self.max_message_size = size.min(isize::MAX.cast_unsigned());
+    self.max_message_size = Self::clamp_message_size(size);
   }
 
   fn remaining_message_size(&mut self) -> TiiResult<usize> {
