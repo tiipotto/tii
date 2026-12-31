@@ -64,7 +64,7 @@ fn from_json<T: DeserializeOwned>(mime: &MimeTypeWithCharset, data: &RequestBody
       format!("Only application/json mime type is supported got {mime}"),
     ))?
   }
-  let data = data.read_to_vec()?;
+  let data = data.read_to_vec(usize::MAX)?;
   Ok(serde_json::from_reader::<_, T>(data.as_slice())?)
 }
 
