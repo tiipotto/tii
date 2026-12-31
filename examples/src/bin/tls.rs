@@ -1,5 +1,6 @@
 use log::info;
 use rustls::ServerConfig;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls_pemfile::{certs, private_key};
 use std::io::{BufReader, Cursor};
@@ -32,8 +33,13 @@ fn create_rust_tls_server_config() -> Arc<ServerConfig> {
   let certs = load_certs();
   let key = load_private_key();
 
-  let config =
-    ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).expect("Error");
+  let provider = CryptoProvider::get_default().expect("No TLS provider installed");
+  let config = ServerConfig::builder_with_provider(provider.clone())
+    .with_safe_default_protocol_versions()
+    .expect("TLS provider does not support the default protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .expect("Invalid certificate or private key");
   Arc::new(config)
 }
 
