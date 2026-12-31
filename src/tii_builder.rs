@@ -86,11 +86,11 @@ impl ServerBuilder {
       self.error_handler,
       self.not_found_handler,
       self.max_head_buffer_size,
+      self.connection_timeout,
       self.read_timeout,
       self.keep_alive_timeout,
       self.request_body_io_timeout,
       self.write_timeout,
-      self.connection_timeout,
       self.continue_handler,
     )
   }
