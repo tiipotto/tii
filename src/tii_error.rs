@@ -44,6 +44,8 @@ pub enum RequestHeadParsingError {
   HeaderValueMissing,
   HeaderValueEmpty,
   HeaderLineTooLong(Vec<u8>),
+  /// The client sent more header lines than tii accepts in one request.
+  TooManyHeaderLines,
   HttpVersionNotSupported(String),
   TransferEncodingNotSupported(String),
   ContentEncodingNotSupported(String),
