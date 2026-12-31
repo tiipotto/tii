@@ -5,7 +5,7 @@ use tii::{RequestContext, Response, ServerBuilder};
 mod mock_stream;
 fn dummy_route(request: &RequestContext) -> TiiResult<Response> {
   let x = request.request_body().unwrap();
-  let data = x.read_to_vec()?;
+  let data = x.read_to_vec(usize::MAX)?;
   assert_eq!(data.as_slice(), &[b'A', b'B']);
   Ok(Response::ok(vec![b'A'; 4], MimeType::TextPlain))
 }

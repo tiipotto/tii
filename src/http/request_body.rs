@@ -47,7 +47,6 @@ impl RequestBody {
         err: false,
         len,
         read: 0,
-        max_decompressed: None,
         data: (Box::new(read) as Box<dyn Read + Send>).take(len),
       },
     ))))
@@ -86,15 +85,7 @@ impl RequestBody {
       error_log!("Could not decode gzip header of request body: {}", e);
     })?;
 
-    Ok(RequestBody(Arc::new(Mutex::new(RequestBodyInner::WithContentLength(
-      RequestBodyWithContentLength {
-        err: false,
-        len,
-        read: 0,
-        max_decompressed: Some(u64::MAX),
-        data: (Box::new(decoder) as Box<dyn Read + Send>).take(len),
-      },
-    )))))
+    Ok(Self::new_with_content_length(decoder, len))
   }
 
   /// GZIP stream with a known length of the compressed data.
@@ -107,7 +98,6 @@ impl RequestBody {
       err: false,
       len,
       read: 0,
-      max_decompressed: None,
       data: (Box::new(read) as Box<dyn Read + Send>).take(len),
     });
 
@@ -116,19 +106,6 @@ impl RequestBody {
 }
 
 impl RequestBody {
-  /// Limits how many bytes a gzip body may decompress to, reading past it is an error.
-  /// Has no effect on bodies that are not compressed.
-  pub(crate) fn set_max_decompressed_size(&self, max: u64) -> io::Result<()> {
-    match unwrap_poison(self.0.lock())?.deref_mut() {
-      RequestBodyInner::WithContentLength(body) => {
-        body.max_decompressed = body.max_decompressed.map(|_| max);
-      }
-      RequestBodyInner::Gzip(body) => body.max_decompressed = max,
-      RequestBodyInner::Chunked(_) => (),
-    }
-    Ok(())
-  }
-
   /// Turns this struct into a generic `Box Read` impl.
   /// Useful for calling some external library functions.
   pub fn as_read(&self) -> impl Read + '_ {
@@ -145,10 +122,22 @@ impl RequestBody {
     unwrap_poison(self.0.lock())?.deref_mut().read_to_end(buf)
   }
 
-  /// Reads all remaining data into a `Vec<u8>`
-  pub fn read_to_vec(&self) -> io::Result<Vec<u8>> {
+  /// Reads all remaining data into a `Vec<u8>` that holds at most `limit` bytes.
+  /// The limit applies to the data after transfer and content encoding have been removed.
+  /// Pass `usize::MAX` to read a body of any size, this is only sensible if the client is trusted.
+  /// # Errors
+  /// `ErrorKind::InvalidData` if more than `limit` bytes remain. The data read so far is lost.
+  pub fn read_to_vec(&self, limit: usize) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
-    self.read_to_end(&mut buffer)?;
+    let mut read = self;
+    // One byte more than the limit, to tell a body that ends at the limit from one that exceeds it.
+    Read::take(&mut read, (limit as u64).saturating_add(1)).read_to_end(&mut buffer)?;
+    if buffer.len() > limit {
+      return Err(Error::new(
+        ErrorKind::InvalidData,
+        format!("Request body is larger than the limit of {limit} bytes"),
+      ));
+    }
     Ok(buffer)
   }
 
@@ -193,18 +182,9 @@ impl Read for RequestBodyInner {
   }
 }
 
-fn decompressed_body_too_large() -> Error {
-  Error::new(
-    ErrorKind::InvalidData,
-    "Decompressed request body is larger than the configured limit",
-  )
-}
-
 #[derive(Debug)]
 struct GzipRequestBody {
   err: bool,
-  read: u64,
-  max_decompressed: u64,
   decoder: Option<gzip::Decoder<Box<RequestBodyInner>>>,
 }
 
@@ -213,7 +193,7 @@ impl GzipRequestBody {
     let decoder = gzip::Decoder::new(Box::new(inner)).inspect_err(|e| {
       error_log!("Could not decode gzip header of request body: {}", e);
     })?;
-    Ok(Self { err: false, read: 0, max_decompressed: u64::MAX, decoder: Some(decoder) })
+    Ok(Self { err: false, decoder: Some(decoder) })
   }
 }
 
@@ -227,11 +207,6 @@ impl Read for GzipRequestBody {
     };
 
     let count = dec.read(buf).inspect_err(|_| self.err = true)?;
-    self.read += count as u64;
-    if self.read > self.max_decompressed {
-      self.err = true;
-      return Err(decompressed_body_too_large());
-    }
     if count == 0 {
       //This is needed to consume the trailer of chunked stream see tc53_c for this.
       let mut small_buf = [0u8];
@@ -252,8 +227,6 @@ struct RequestBodyWithContentLength {
   err: bool,
   read: u64,
   len: u64,
-  /// Only set if data is decompressed while reading.
-  max_decompressed: Option<u64>,
   data: Take<Box<dyn Read + Send>>,
 }
 
@@ -267,10 +240,6 @@ impl Read for RequestBodyWithContentLength {
     }
     let bytes_read = self.data.read(buf).inspect_err(|_| self.err = true)?;
     self.read += bytes_read as u64;
-    if self.max_decompressed.is_some_and(|max| self.read > max) {
-      self.err = true;
-      return Err(decompressed_body_too_large());
-    }
     if bytes_read == 0 && !buf.is_empty() && self.len != self.read {
       // TODO think more later,
       // I dont think I need to set err flag here.

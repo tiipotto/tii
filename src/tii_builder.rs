@@ -12,7 +12,6 @@ pub struct ServerBuilder {
   error_handler: ErrorHandler,
   not_found_handler: NotFoundHandler,
   max_head_buffer_size: usize,
-  max_decompressed_body_size: u64,
   connection_timeout: Option<Duration>,
   read_timeout: Option<Duration>,
   keep_alive_timeout: Option<Duration>,
@@ -56,7 +55,6 @@ impl Default for ServerBuilder {
       not_found_handler: default_fallback_not_found_handler,
       connection_timeout: None,
       max_head_buffer_size: 8192,
-      max_decompressed_body_size: Self::DEFAULT_MAX_DECOMPRESSED_BODY_SIZE,
       keep_alive_timeout: None,
       read_timeout: None,
       request_body_io_timeout: None,
@@ -67,8 +65,6 @@ impl Default for ServerBuilder {
 }
 
 impl ServerBuilder {
-  const DEFAULT_MAX_DECOMPRESSED_BODY_SIZE: u64 = 16 * 1024 * 1024;
-
   /// Build TiiServer using a closure or fn which receives the builder
   pub fn builder<T: FnOnce(ServerBuilder) -> TiiResult<ServerBuilder>>(
     closure: T,
@@ -91,7 +87,6 @@ impl ServerBuilder {
       self.error_handler,
       self.not_found_handler,
       self.max_head_buffer_size,
-      self.max_decompressed_body_size,
       self.connection_timeout,
       self.read_timeout,
       self.keep_alive_timeout,
@@ -162,13 +157,6 @@ impl ServerBuilder {
     }
     self.max_head_buffer_size = size;
     Ok(self)
-  }
-
-  /// Sets how many bytes a gzip compressed request body may decompress to (16 MiB by default).
-  /// Reading past the limit returns an error. Bodies that are not compressed are not affected.
-  pub fn with_max_decompressed_body_size(mut self, size: u64) -> Self {
-    self.max_decompressed_body_size = size;
-    self
   }
 
   /// Sets the connection timeout,

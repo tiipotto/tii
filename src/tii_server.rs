@@ -50,7 +50,6 @@ pub struct Server {
   error_handler: ErrorHandler,
   not_found_handler: NotFoundHandler,
   max_head_buffer_size: usize,
-  max_decompressed_body_size: u64,
   connection_timeout: Option<Duration>,
   read_timeout: Option<Duration>,
   keep_alive_timeout: Option<Duration>,
@@ -82,7 +81,6 @@ impl Server {
     error_handler: ErrorHandler,
     not_found_handler: NotFoundHandler,
     max_head_buffer_size: usize,
-    max_decompressed_body_size: u64,
     connection_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
     keep_alive_timeout: Option<Duration>,
@@ -97,7 +95,6 @@ impl Server {
       error_handler,
       not_found_handler,
       max_head_buffer_size,
-      max_decompressed_body_size,
       read_timeout,
       connection_timeout: connection_timeout.or(read_timeout),
       keep_alive_timeout: keep_alive_timeout.or(read_timeout),
@@ -199,9 +196,6 @@ impl Server {
         self.max_head_buffer_size,
         self.type_system.clone(),
       )?;
-      if let Some(body) = context.request_body() {
-        body.set_max_decompressed_size(self.max_decompressed_body_size)?;
-      }
       count += 1;
 
       if let Some(value) = context.get_header(HttpHeaderName::Expect) {

@@ -6,7 +6,7 @@ use tii::{RequestContext, Response, ServerBuilder};
 mod mock_stream;
 fn dummy_route(request: &RequestContext) -> TiiResult<Response> {
   let x = request.request_body().unwrap();
-  let data = x.read_to_vec()?;
+  let data = x.read_to_vec(usize::MAX)?;
   let sz = data.len() as u64;
   let cursor = Cursor::new(data);
   let range = request.get_byte_range().unwrap();
