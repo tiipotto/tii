@@ -13,6 +13,9 @@ use std::fmt::{Display, Formatter};
 use std::io::ErrorKind;
 use std::vec;
 
+/// Maximum number of header lines accepted in a single request.
+const MAX_HEADER_LINES: usize = 2048;
+
 /// Enum for http versions tii supports.
 #[derive(Clone, Debug, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 #[non_exhaustive] //Not sure but I don't want to close the door on http 2 shut!
@@ -504,6 +507,7 @@ impl RequestHead {
       });
     }
 
+    let mut header_lines = 0usize;
     loop {
       let mut line_buf: Vec<u8> = Vec::with_capacity(256);
       let count = stream.read_until(0xA, max_head_buffer_size, &mut line_buf)?;
@@ -538,6 +542,12 @@ impl RequestHead {
           }
         }
       }
+
+      if header_lines == MAX_HEADER_LINES {
+        error_log!("tii: Request {id} Client sent more than {MAX_HEADER_LINES} header lines");
+        return Err(RequestHeadParsingError::TooManyHeaderLines.into());
+      }
+      header_lines += 1;
 
       let mut line_parts = line.splitn(2, ": ");
       let name = unwrap_some(line_parts.next()).trim();
