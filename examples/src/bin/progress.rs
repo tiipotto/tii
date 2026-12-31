@@ -14,7 +14,7 @@ use tii::{MimeType, RequestContext, Response, ResponseBody, ServerBuilder, TiiRe
 
 fn tools_call(request: &RequestContext) -> TiiResult<Response> {
   let body = match request.request_body() {
-    Some(body) => body.read_to_vec(1024 * 1024)?,
+    Some(body) => body.read_to_vec(usize::MAX)?,
     None => Vec::new(),
   };
   let Ok(call) = serde_json::from_slice::<Value>(&body) else {

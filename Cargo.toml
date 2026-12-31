@@ -24,7 +24,7 @@ sha1 = "0.11.0"
 base64 = "0.23.1"
 defer-heavy = "0.1.0"
 #GZIP/ZLIB in pure rust
-libflate = "~2.3.1"
+libflate = "~2.3.3"
 
 listener_poll = { version = "0.1.1", optional = true }
 uintx = "0.1.0"

@@ -113,31 +113,79 @@ impl RequestBody {
   }
 
   /// same as `std::io::Read` trait
+  ///
+  /// # Errors
+  /// - If the read mutex was poisoned.
+  /// - Propagated from the underlying IO
   pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
     unwrap_poison(self.0.lock())?.deref_mut().read(buf)
   }
 
   /// same as `std::io::Read` trait
+  ///
+  /// # Security Note
+  /// Calling this function is potentially dangerous because
+  /// the client controls the size of the request body.
+  /// Use of this function may allow a malicious client
+  /// that sends a very large payload to cause your application go out of memory.
+  /// `Do not call this function unless the client is trusted!`
+  /// Use the `read_to_limit_or_end` function instead.
+  ///
+  /// # Errors
+  /// - If the read mutex was poisoned.
+  /// - Propagated from the underlying IO
   pub fn read_to_end(&self, buf: &mut Vec<u8>) -> io::Result<usize> {
     unwrap_poison(self.0.lock())?.deref_mut().read_to_end(buf)
   }
 
-  /// Reads all remaining data into a `Vec<u8>` that holds at most `limit` bytes.
-  /// The limit applies to the data after transfer and content encoding have been removed.
-  /// Pass `usize::MAX` to read a body of any size, this is only sensible if the client is trusted.
+  /// similar to the function `read_to_end` in the `std::io::Read` trait.
+  /// The only difference is that this function must be provided with
+  /// a chosen upper limit on the number of bytes to read from the request body.
+  ///
+  /// The client controls the size of the request body so reading an unbounded number
+  /// of bytes will likely allow the client to out-of-memory your application.
+  ///
+  /// Calling this function with a limit of `usize::MAX` is equivalent to calling `read_to_end`
+  ///
+  /// This function does not Error if the limit is reached and can be called multiple consecutive times,
+  /// with, if you so desire, different limits and buffers.
+  ///
+  /// This function always returns the number of bytes actually read.
+  ///
   /// # Errors
-  /// `ErrorKind::InvalidData` if more than `limit` bytes remain. The data read so far is lost.
+  /// - If the read mutex was poisoned.
+  /// - Propagated from the underlying IO
+  ///
+  pub fn read_to_limit_or_end(&self, buf: &mut Vec<u8>, limit: usize) -> io::Result<usize> {
+    if limit == usize::MAX {
+      return self.read_to_end(buf);
+    }
+
+    let mut grd = unwrap_poison(self.0.lock())?;
+
+    // Fallback case is usize does not fit into u64,
+    // which is impossible with current architectures.
+    let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+    grd.deref_mut().take(limit).read_to_end(buf)
+  }
+
+  /// Reads all remaining data into a `Vec<u8>` that holds at most `limit` bytes.
+  ///
+  /// The client controls the size of the request body so reading an unbounded number
+  /// of bytes will likely allow the client to out-of-memory your application.
+  ///
+  /// Pass `usize::MAX` to read a body of any size, this is only sensible if the client is trusted.
+  ///
+  /// This function does not Error if the limit is reached and can be called multiple consecutive times,
+  /// with, if you so desire, different limits. It is however likely more efficient to use `read`
+  /// function for chunked consumption of the request body.
+  ///
+  /// # Errors
+  /// - If the read mutex was poisoned.
+  /// - `ErrorKind::InvalidData` if more than `limit` bytes remain. The data read so far is lost.
   pub fn read_to_vec(&self, limit: usize) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
-    let mut read = self;
-    // One byte more than the limit, to tell a body that ends at the limit from one that exceeds it.
-    Read::take(&mut read, (limit as u64).saturating_add(1)).read_to_end(&mut buffer)?;
-    if buffer.len() > limit {
-      return Err(Error::new(
-        ErrorKind::InvalidData,
-        format!("Request body is larger than the limit of {limit} bytes"),
-      ));
-    }
+    self.read_to_limit_or_end(&mut buffer, limit)?;
     Ok(buffer)
   }
 

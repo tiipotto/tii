@@ -1,4 +1,4 @@
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use tii::RequestBody;
 
 const LIMIT: usize = 64 * 1024;
@@ -35,6 +35,14 @@ fn bodies(data: &[u8]) -> [RequestBody; 5] {
 }
 
 #[test]
+fn reads_body_below_the_limit() {
+  let data = vec![b'X'; LIMIT - 1];
+  for body in bodies(&data) {
+    assert_eq!(body.read_to_vec(LIMIT).unwrap(), data, "{body:?}");
+  }
+}
+
+#[test]
 fn reads_body_up_to_the_limit() {
   let data = vec![b'X'; LIMIT];
   for body in bodies(&data) {
@@ -43,9 +51,9 @@ fn reads_body_up_to_the_limit() {
 }
 
 #[test]
-fn rejects_body_over_the_limit() {
+fn reads_only_limit_with_body_over_the_limit() {
   for body in bodies(&vec![b'X'; LIMIT + 1]) {
-    assert_eq!(body.read_to_vec(LIMIT).unwrap_err().kind(), ErrorKind::InvalidData, "{body:?}");
+    assert_eq!(body.read_to_vec(LIMIT).unwrap().len(), LIMIT);
   }
 }
 
@@ -58,7 +66,26 @@ fn usize_max_reads_everything() {
 }
 
 #[test]
-fn zero_limit_accepts_only_an_empty_body() {
-  assert!(RequestBody::new_with_data_ref([]).read_to_vec(0).unwrap().is_empty());
-  assert!(RequestBody::new_with_data_ref([1]).read_to_vec(0).is_err());
+fn zero_limit_yields_empty_vec() {
+  let data = vec![b'X'; LIMIT];
+  for body in bodies(&data) {
+    assert_eq!(body.read_to_vec(0).unwrap().as_slice(), &[]);
+  }
+}
+
+#[test]
+fn multiple_reads_yield_everything() {
+  let part_one = &[b'A'; LIMIT];
+  let part_two = &[b'B'; LIMIT];
+  let part_three = &[b'C'; LIMIT - 64];
+  let mut data = Vec::new();
+  data.extend_from_slice(part_one);
+  data.extend_from_slice(part_two);
+  data.extend_from_slice(part_three);
+
+  for body in bodies(&data) {
+    assert_eq!(body.read_to_vec(LIMIT).unwrap().as_slice(), part_one);
+    assert_eq!(body.read_to_vec(LIMIT).unwrap().as_slice(), part_two);
+    assert_eq!(body.read_to_vec(LIMIT).unwrap().as_slice(), part_three);
+  }
 }
