@@ -1,15 +1,16 @@
 //! Provides functionality for working with a WebSocket stream.
 
+use crate::stream::ConnectionStream;
+use crate::tii_error::WebsocketError::{
+  InvalidFrame, MessageTooBig, TextMessageIsNotUtf8, UnexpectedOpcode,
+};
+use crate::tii_error::{TiiError, TiiResult};
+use crate::util::{unwrap_poison, unwrap_some};
 use crate::websocket::frame::{Frame, Opcode};
 use crate::websocket::message::WebsocketMessage;
+use crate::{error_log, trace_log, warn_log, WebsocketCloseCode};
 use std::collections::VecDeque;
-use std::{io, mem};
-
-use crate::stream::ConnectionStream;
-use crate::tii_error::{RequestHeadParsingError, TiiError, TiiResult};
-use crate::util::{unwrap_poison, unwrap_some};
-use crate::{error_log, trace_log, warn_log};
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
@@ -85,9 +86,10 @@ impl WebSocketGuard {
 #[repr(transparent)]
 pub struct WebsocketSender(Arc<WebSocketGuard>);
 
-/// Creates a new WebSocket receiver sender pair.
+/// Creates a WebSocket pair with a byte limit per incoming message.
 pub fn new_web_socket_stream(
   connection: &dyn ConnectionStream,
+  max_message_size: usize,
 ) -> (WebsocketSender, WebsocketReceiver) {
   let guard = Arc::new(WebSocketGuard {
     closed: AtomicBool::new(false),
@@ -100,7 +102,8 @@ pub fn new_web_socket_stream(
 
   let receiver = WebsocketReceiver {
     guard,
-    state: Vec::new(),
+    state: None,
+    max_message_size: WebsocketReceiver::clamp_message_size(max_message_size),
     cursor: Default::default(),
     unhandled_messages: Default::default(),
   };
@@ -167,7 +170,9 @@ impl WebsocketSender {
 #[derive(Debug)]
 pub struct WebsocketReceiver {
   guard: Arc<WebSocketGuard>,
-  state: Vec<Frame>,
+  /// First frame of an unfinished message, holding the payload of all fragments received so far.
+  state: Option<Frame>,
+  max_message_size: usize,
   cursor: Cursor<Vec<u8>>,
   unhandled_messages: VecDeque<WebsocketMessage>,
 }
@@ -184,9 +189,28 @@ pub enum ReadMessageTimeoutResult {
 }
 
 impl WebsocketReceiver {
+  fn clamp_message_size(size: usize) -> usize {
+    size.min(isize::MAX.cast_unsigned())
+  }
+
   #[cfg(feature = "extras")]
   pub(crate) fn read_timeout(&self) -> TiiResult<Option<Duration>> {
     Ok(self.guard.stream.get_read_timeout()?)
+  }
+
+  /// Overrides the byte limit per incoming message, including all fragments.
+  /// The limit applies to the current message. Exceeding it triggers Close 1009.
+  pub fn set_max_message_size(&mut self, size: usize) {
+    self.max_message_size = Self::clamp_message_size(size);
+  }
+
+  fn remaining_message_size(&mut self) -> TiiResult<usize> {
+    let buffered = self.state.as_ref().map_or(0, |message| message.payload.len());
+    self
+      .max_message_size
+      .checked_sub(buffered)
+      .ok_or(TiiError::Websocket(MessageTooBig))
+      .inspect_err(|err| self.on_read_error(err))
   }
 
   /// initializes close, stopping further application writes.
@@ -237,6 +261,7 @@ impl WebsocketReceiver {
         return Ok(ReadMessageTimeoutResult::Closed);
       }
 
+      self.remaining_message_size()?;
       let old_timeout = self.guard.stream.get_read_timeout()?.as_ref().cloned();
       if let Err(err) = self.guard.stream.set_read_timeout(timeout) {
         let err = TiiError::from(err);
@@ -275,30 +300,23 @@ impl WebsocketReceiver {
   ///
   /// Silently responds to pings with pongs, as specified in [RFC 6455 Section 5.5.2](https://datatracker.ietf.org/doc/html/rfc6455#section-5.5.2).
   fn read_next_frame(&mut self) -> TiiResult<Option<WebsocketMessage>> {
-    if self.guard.closed.load(SeqCst) {
-      self.state.clear();
-      return Ok(None);
-    }
-
-    let as_read = self.guard.stream.as_stream_read();
     // Keep reading frames until we get the finish frame
-    while self.state.last().map(|f| !f.fin).unwrap_or(true) {
+    let message = loop {
       if self.guard.closed.load(SeqCst) {
-        self.state.clear();
+        self.state = None;
         return Ok(None);
       }
-      let frame = Frame::from_stream(as_read).inspect_err(|e| {
-        self.guard.closed.store(true, SeqCst);
-        error_log!("WebsocketReceiver::read_next_frame Frame::from_stream error: {}", e);
-      })?;
+      let remaining = self.remaining_message_size()?;
+      let frame = Frame::from_stream(self.guard.stream.as_stream_read(), remaining)
+        .inspect_err(|err| self.on_read_error(err))?;
 
       if self.guard.closed.load(SeqCst) {
-        self.state.clear();
+        self.state = None;
         return Ok(None);
       }
 
       if frame.opcode == Opcode::Close {
-        self.state.clear();
+        self.state = None;
         frame.validate_close_payload().inspect_err(|_| {
           self.guard.closed.store(true, SeqCst);
         })?;
@@ -314,7 +332,7 @@ impl WebsocketReceiver {
       }
 
       if self.guard.closing.load(SeqCst) {
-        self.state.clear();
+        self.state = None;
         continue;
       }
 
@@ -322,41 +340,55 @@ impl WebsocketReceiver {
         return Ok(Some(WebsocketMessage::Pong));
       }
 
-      self.state.push(frame);
-    }
-
-    let frames = mem::take(&mut self.state);
-    let frame_type = unwrap_some(frames.first()).opcode;
-
-    let size = frames.iter().map(|f| f.payload.len()).sum();
-    let mut payload = Vec::with_capacity(size);
-
-    for (idx, frame) in frames.into_iter().enumerate() {
-      if idx != 0 && frame.opcode != Opcode::Continuation {
-        return Err(TiiError::RequestHeadParsing(
-          RequestHeadParsingError::UnexpectedWebSocketOpcode,
-        ));
-      }
-      payload.extend_from_slice(frame.payload.as_slice());
-    }
-
-    match frame_type {
-      Opcode::Text => {
-        let payload = String::from_utf8(payload).map_err(|e| {
+      let fin = frame.fin;
+      let message = match (self.state.take(), frame.opcode) {
+        (None, Opcode::Text | Opcode::Binary) => frame,
+        (Some(mut message), Opcode::Continuation) => {
+          message
+            .payload
+            .try_reserve(frame.payload.len())
+            .map_err(|_| TiiError::Websocket(MessageTooBig))
+            .inspect_err(|err| self.on_read_error(err))?;
+          message.payload.extend_from_slice(&frame.payload);
+          message
+        }
+        (Some(_), _) => return Err(TiiError::Websocket(UnexpectedOpcode)),
+        (None, _) => {
           self.guard.closed.store(true, SeqCst);
-          TiiError::RequestHeadParsing(RequestHeadParsingError::WebSocketTextMessageIsNotUtf8(
-            e.into_bytes(),
-          ))
-        })?;
-
-        Ok(Some(WebsocketMessage::Text(payload)))
+          return Err(TiiError::Websocket(UnexpectedOpcode));
+        }
+      };
+      if fin {
+        break message;
       }
-      Opcode::Binary => Ok(Some(WebsocketMessage::Binary(payload))),
-      _ => {
-        self.guard.closed.store(true, SeqCst);
-        Err(TiiError::RequestHeadParsing(RequestHeadParsingError::UnexpectedWebSocketOpcode))
+      self.state = Some(message);
+    };
+
+    if message.opcode == Opcode::Binary {
+      return Ok(Some(WebsocketMessage::Binary(message.payload)));
+    }
+
+    let payload = String::from_utf8(message.payload).map_err(|e| {
+      self.guard.closed.store(true, SeqCst);
+      TiiError::Websocket(TextMessageIsNotUtf8(e.into_bytes()))
+    })?;
+    Ok(Some(WebsocketMessage::Text(payload)))
+  }
+
+  fn on_read_error(&mut self, err: &TiiError) {
+    self.state = None;
+    error_log!("WebsocketReceiver::read_next_frame error: {}", err);
+    let status = match err {
+      TiiError::Websocket(InvalidFrame) => Some(WebsocketCloseCode::ProtocolError),
+      TiiError::Websocket(MessageTooBig) => Some(WebsocketCloseCode::MessageTooBig),
+      _ => None,
+    };
+    if let Some(status) = status {
+      if let Err(e) = self.guard.close(Some(&status.code().to_be_bytes())) {
+        warn_log!("WebsocketReceiver::read_next_frame error sending Close: {}", e);
       }
     }
+    self.guard.closed.store(true, SeqCst);
   }
 }
 
@@ -369,21 +401,22 @@ impl Read for WebsocketReceiver {
       }
 
       return match self.read_next_frame() {
-        Ok(Some(message)) => match message.bytes() {
-          Some(bytes) => {
-            if bytes.len() <= buf.len() {
-              unwrap_some(buf.get_mut(..bytes.len())).copy_from_slice(bytes);
-              Ok(bytes.len())
-            } else {
-              self.cursor = Cursor::new(bytes.to_vec());
+        Ok(Some(message)) => {
+          let bytes = match message {
+            WebsocketMessage::Text(text) => text.into_bytes(),
+            WebsocketMessage::Binary(bytes) => bytes,
+            WebsocketMessage::Ping | WebsocketMessage::Pong => {
+              self.unhandled_messages.push_back(message);
               continue;
             }
-          }
-          None => {
-            self.unhandled_messages.push_back(message);
+          };
+          if bytes.len() > buf.len() {
+            self.cursor = Cursor::new(bytes);
             continue;
           }
-        },
+          unwrap_some(buf.get_mut(..bytes.len())).copy_from_slice(&bytes);
+          Ok(bytes.len())
+        }
         Ok(None) => Ok(0),
         Err(err) => {
           return Err(err.into());

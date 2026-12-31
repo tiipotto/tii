@@ -1,6 +1,6 @@
 //! Provides the core Tii app functionality.
 
-use crate::{Response, TypeSystemBuilder};
+use crate::{RequestContext, Response, TypeSystemBuilder};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +28,6 @@ use crate::tii_error::{TiiError, TiiResult, UserError};
 use crate::tii_router::Routeable;
 use crate::tii_router_builder::RouterBuilder;
 use crate::tii_server::Server;
-use crate::RequestContext;
 
 /// Represents a function able to handle an error.
 /// The first parameter of type `Option<Request>` will be `Some` if the request could be parsed.
@@ -87,11 +86,11 @@ impl ServerBuilder {
       self.error_handler,
       self.not_found_handler,
       self.max_head_buffer_size,
-      self.connection_timeout,
       self.read_timeout,
       self.keep_alive_timeout,
       self.request_body_io_timeout,
       self.write_timeout,
+      self.connection_timeout,
       self.continue_handler,
     )
   }

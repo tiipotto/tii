@@ -513,6 +513,8 @@ pub(crate) struct DefaultRouter {
 
   /// Called when an error in any of the above occurs.
   error_handler: ErrorHandler,
+
+  max_websocket_message_size: usize,
 }
 
 impl Debug for DefaultRouter {
@@ -570,6 +572,7 @@ impl DefaultRouter {
     method_not_allowed_handler: NotRouteableHandler,
     unsupported_media_type_handler: NotRouteableHandler,
     error_handler: ErrorHandler,
+    max_websocket_message_size: usize,
   ) -> Self {
     let mut routeables = Vec::new();
     for x in routes.iter() {
@@ -592,6 +595,7 @@ impl DefaultRouter {
       method_not_allowed_handler,
       unsupported_media_type_handler,
       error_handler,
+      max_websocket_message_size,
     }
   }
 
@@ -671,7 +675,8 @@ impl DefaultRouter {
 
           resp.write_to(request.id(), HttpVersion::Http11, stream)?; //Errors here are fatal
 
-          let (sender, receiver) = crate::new_web_socket_stream(stream);
+          let (sender, receiver) =
+            crate::new_web_socket_stream(stream, self.max_websocket_message_size);
           handler.handler.serve(request, receiver, sender)?;
           Ok(RouterWebSocketServingResponse::HandledWithProtocolSwitch)
         }

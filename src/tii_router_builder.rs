@@ -21,6 +21,8 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+const DEFAULT_MAX_WEBSOCKET_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+
 /// Represents a sub-app to run for a specific host.
 pub struct RouterBuilder {
   /// This filter/predicate will decide if the router should even serve the request at all
@@ -51,6 +53,8 @@ pub struct RouterBuilder {
 
   /// Called when an error in any of the above occurs.
   error_handler: ErrorHandler,
+
+  max_websocket_message_size: usize,
 }
 
 /// For multi method routes!
@@ -204,6 +208,7 @@ impl Default for RouterBuilder {
       method_not_allowed_handler: default_method_not_allowed_handler,
       unsupported_media_type_handler: default_unsupported_media_type_handler,
       error_handler: default_error_handler,
+      max_websocket_message_size: DEFAULT_MAX_WEBSOCKET_MESSAGE_SIZE,
     }
   }
 }
@@ -579,6 +584,13 @@ impl RouterBuilder {
     Ok(self)
   }
 
+  /// Sets the default byte limit per incoming WebSocket message, including all fragments (16 MiB by default).
+  /// Individual receivers can override it with [`WebsocketReceiver::set_max_message_size`].
+  pub fn with_max_websocket_message_size(mut self, size: usize) -> Self {
+    self.max_websocket_message_size = size;
+    self
+  }
+
   /// Build the router
   pub fn build(self) -> impl Router + 'static {
     DefaultRouter::new(
@@ -593,6 +605,7 @@ impl RouterBuilder {
       self.method_not_allowed_handler,
       self.unsupported_media_type_handler,
       self.error_handler,
+      self.max_websocket_message_size,
     )
   }
 

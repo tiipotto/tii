@@ -485,12 +485,10 @@ pub trait Router: Debug + Send + Sync {
   /// Note: If the request body is read then returning Ok(None) will most likely result in unintended behavior in the next Router.
   fn serve(&self, request: &mut RequestContext) -> TiiResult<Option<Response>>;
 
-  /// Handle a web socket request.
-  /// Ok(true) -> request was handled
-  /// Ok(false) -> request should not be handled by this router
-  /// Err -> abort
+  /// Handle a WebSocket upgrade request.
   ///
-  /// Note: If the stream is read or written to then returning Ok(false) will most likely result in unintended behavior in the next Router.
+  /// `max_message_size` is the default byte limit per incoming message, including all fragments.
+  /// Pass it to [`crate::new_web_socket_stream`] or forward it to the delegated router.
   fn serve_websocket(
     &self,
     stream: &dyn ConnectionStream,

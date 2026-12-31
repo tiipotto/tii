@@ -1,9 +1,12 @@
 //! Provides an implementation of WebSocket frames as specified in [RFC 6455 Section 5](https://datatracker.ietf.org/doc/html/rfc6455#section-5).
 
 use crate::stream::{ConnectionStreamRead, ConnectionStreamWrite};
-use crate::tii_error::{RequestHeadParsingError, TiiResult};
+use crate::tii_error::WebsocketError::{
+  IncompleteCloseStatusCode, InvalidCloseReason, InvalidCloseStatusCode, InvalidControlFrame,
+  InvalidFrame, InvalidOpcode, MessageTooBig,
+};
+use crate::tii_error::{TiiError, TiiResult};
 use crate::util;
-use std::io::{self, ErrorKind};
 
 /// Represents a frame of WebSocket data.
 /// Follows [Section 5.2 of RFC 6455](https://datatracker.ietf.org/doc/html/rfc6455#section-5.2)
@@ -83,34 +86,43 @@ impl Frame {
   }
 
   /// Attempts to read a frame from the given stream, blocking until the frame is read.
-  pub fn from_stream<T: ConnectionStreamRead + ?Sized>(stream: &T) -> TiiResult<Self> {
+  /// Data frames with a payload larger than `max_payload` are rejected before allocating it.
+  pub fn from_stream<T: ConnectionStreamRead + ?Sized>(
+    stream: &T,
+    max_payload: usize,
+  ) -> TiiResult<Self> {
     let mut header: [u8; 2] = [0; 2];
     stream.read_exact(&mut header)?;
 
     // Parse header information
     let fin = header[0] & 0x80 != 0;
     let rsv = [header[0] & 0x40 != 0, header[0] & 0x20 != 0, header[0] & 0x10 != 0];
-    let opcode =
-      Opcode::parse(header[0] & 0xF).ok_or(RequestHeadParsingError::InvalidWebSocketOpcode)?;
+    let opcode = Opcode::parse(header[0] & 0xF).ok_or(TiiError::Websocket(InvalidOpcode))?;
     let mask = header[1] & 0x80 != 0;
 
-    let mut length: u64 = (header[1] & 0x7F) as u64;
+    let mut length = u64::from(header[1] & 0x7F);
     // https://www.rfc-editor.org/rfc/rfc6455#section-5.5
     // `All control frames MUST have a payload length of 125 bytes or less and MUST NOT be fragmented.`
-    if matches!(opcode, Opcode::Close | Opcode::Ping | Opcode::Pong)
-      && (!fin || rsv.iter().any(|bit| *bit) || !mask || length > 125)
-    {
-      return Err(
-        io::Error::new(ErrorKind::InvalidData, "invalid WebSocket control frame header").into(),
-      );
+    let control = matches!(opcode, Opcode::Close | Opcode::Ping | Opcode::Pong);
+    if control && (!fin || rsv.iter().any(|bit| *bit) || !mask || length > 125) {
+      return Err(TiiError::Websocket(InvalidControlFrame));
     }
     if length == 126 {
       stream.read_exact(&mut header)?;
-      length = u16::from_be_bytes(header) as u64;
+      length = u64::from(u16::from_be_bytes(header));
     } else if length == 127 {
       let mut buf: [u8; 8] = [0; 8];
       stream.read_exact(&mut buf)?;
       length = u64::from_be_bytes(buf);
+      // https://www.rfc-editor.org/rfc/rfc6455.html#page-29
+      // Section 5.2, "Payload length": the most significant bit MUST be 0.
+      if length >> 63 != 0 {
+        return Err(TiiError::Websocket(InvalidFrame));
+      }
+    }
+    let payload_len = usize::try_from(length).map_err(|_| TiiError::Websocket(MessageTooBig))?;
+    if !control && payload_len > max_payload {
+      return Err(TiiError::Websocket(MessageTooBig));
     }
 
     let masking_key = {
@@ -121,9 +133,15 @@ impl Frame {
       buf
     };
 
-    // Read the payload
-    let mut payload: Vec<u8> = vec![0; length as usize];
-    stream.read_exact(&mut payload)?;
+    // Read in chunks so a frame header alone cannot trigger a large allocation.
+    let mut payload = Vec::new();
+    while payload.len() < payload_len {
+      let start = payload.len();
+      let chunk_len = (payload_len - start).min(16 * 1024);
+      payload.try_reserve(chunk_len).map_err(|_| TiiError::Websocket(MessageTooBig))?;
+      payload.resize(start + chunk_len, 0);
+      stream.read_exact(payload.split_at_mut(start).1)?;
+    }
 
     // Unmask the payload
     payload
@@ -142,18 +160,14 @@ impl Frame {
     }
 
     let [hi, lo, reason @ ..] = self.payload.as_slice() else {
-      return Err(
-        io::Error::new(ErrorKind::InvalidData, "incomplete websocket close status code").into(),
-      );
+      return Err(TiiError::Websocket(IncompleteCloseStatusCode));
     };
     let code = u16::from_be_bytes([*hi, *lo]);
     // exclude reserved and application/private codes.
     if !matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999) {
-      return Err(
-        io::Error::new(ErrorKind::InvalidData, "invalid webSocket close status code").into(),
-      );
+      return Err(TiiError::Websocket(InvalidCloseStatusCode(code)));
     }
-    std::str::from_utf8(reason).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+    std::str::from_utf8(reason).map_err(|err| TiiError::Websocket(InvalidCloseReason(err)))?;
     Ok(())
   }
 
@@ -323,7 +337,7 @@ mod test {
     bytes.extend(FRAME_2_BYTES);
 
     let stream = MockStream::with_data(bytes);
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref()).unwrap();
+    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
 
     let expected_frame = Frame {
       fin: false,
@@ -341,7 +355,7 @@ mod test {
   #[test]
   fn test_continuation_frame() {
     let stream = MockStream::with_data(FRAME_2_BYTES.to_vec());
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref()).unwrap();
+    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
 
     let expected_frame = Frame {
       fin: true,
@@ -359,7 +373,7 @@ mod test {
   #[test]
   fn test_standalone_frame() {
     let stream = MockStream::with_data(STANDALONE_FRAME_BYTES.to_vec());
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref()).unwrap();
+    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
 
     let expected_frame = Frame {
       fin: true,
@@ -381,7 +395,7 @@ mod test {
     bytes.extend(vec![b'x' ^ 0x69; 256]);
 
     let stream = MockStream::with_data(bytes);
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref()).unwrap();
+    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
 
     let expected_frame = Frame {
       fin: true,
@@ -404,7 +418,7 @@ mod test {
 
     let stream = MockStream::with_data(bytes);
 
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref()).unwrap();
+    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
 
     let expected_frame = Frame {
       fin: true,
