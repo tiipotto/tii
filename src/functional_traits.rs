@@ -493,7 +493,6 @@ pub trait Router: Debug + Send + Sync {
     &self,
     stream: &dyn ConnectionStream,
     request: &mut RequestContext,
-    max_message_size: usize,
   ) -> TiiResult<RouterWebSocketServingResponse>;
 }
 

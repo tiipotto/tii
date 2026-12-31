@@ -12,7 +12,6 @@ pub struct ServerBuilder {
   error_handler: ErrorHandler,
   not_found_handler: NotFoundHandler,
   max_head_buffer_size: usize,
-  max_websocket_message_size: usize,
   connection_timeout: Option<Duration>,
   read_timeout: Option<Duration>,
   keep_alive_timeout: Option<Duration>,
@@ -55,7 +54,6 @@ impl Default for ServerBuilder {
       not_found_handler: default_fallback_not_found_handler,
       connection_timeout: None,
       max_head_buffer_size: 8192,
-      max_websocket_message_size: Self::DEFAULT_MAX_WEBSOCKET_MESSAGE_SIZE,
       keep_alive_timeout: None,
       read_timeout: None,
       request_body_io_timeout: None,
@@ -66,8 +64,6 @@ impl Default for ServerBuilder {
 }
 
 impl ServerBuilder {
-  const DEFAULT_MAX_WEBSOCKET_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
-
   /// Build TiiServer using a closure or fn which receives the builder
   pub fn builder<T: FnOnce(ServerBuilder) -> TiiResult<ServerBuilder>>(
     closure: T,
@@ -90,12 +86,11 @@ impl ServerBuilder {
       self.error_handler,
       self.not_found_handler,
       self.max_head_buffer_size,
-      self.max_websocket_message_size,
-      self.connection_timeout,
       self.read_timeout,
       self.keep_alive_timeout,
       self.request_body_io_timeout,
       self.write_timeout,
+      self.connection_timeout,
       self.continue_handler,
     )
   }
@@ -161,13 +156,6 @@ impl ServerBuilder {
     }
     self.max_head_buffer_size = size;
     Ok(self)
-  }
-
-  /// Sets the default byte limit per incoming WebSocket message, including all fragments (16 MiB by default).
-  /// Individual receivers can override it with [`crate::WebsocketReceiver::set_max_message_size`].
-  pub fn with_max_websocket_message_size(mut self, size: usize) -> Self {
-    self.max_websocket_message_size = size;
-    self
   }
 
   /// Sets the connection timeout,

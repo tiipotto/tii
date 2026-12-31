@@ -50,7 +50,6 @@ pub struct Server {
   error_handler: ErrorHandler,
   not_found_handler: NotFoundHandler,
   max_head_buffer_size: usize,
-  max_websocket_message_size: usize,
   connection_timeout: Option<Duration>,
   read_timeout: Option<Duration>,
   keep_alive_timeout: Option<Duration>,
@@ -82,7 +81,6 @@ impl Server {
     error_handler: ErrorHandler,
     not_found_handler: NotFoundHandler,
     max_head_buffer_size: usize,
-    max_websocket_message_size: usize,
     connection_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
     keep_alive_timeout: Option<Duration>,
@@ -97,7 +95,6 @@ impl Server {
       error_handler,
       not_found_handler,
       max_head_buffer_size,
-      max_websocket_message_size,
       read_timeout,
       connection_timeout: connection_timeout.or(read_timeout),
       keep_alive_timeout: keep_alive_timeout.or(read_timeout),
@@ -230,11 +227,7 @@ impl Server {
           //Note, it's not a good idea to further handle errors form web socket router as
           //We have got no clue if we actually already switched protocols or not in error case.
           //Best bail asap
-          match router.serve_websocket(
-            stream.as_ref(),
-            &mut context,
-            self.max_websocket_message_size,
-          )? {
+          match router.serve_websocket(stream.as_ref(), &mut context)? {
             RouterWebSocketServingResponse::HandledWithProtocolSwitch => return Ok(()),
             RouterWebSocketServingResponse::HandledWithoutProtocolSwitch(response) => {
               self.write_response(stream.as_ref(), context, false, response)?;

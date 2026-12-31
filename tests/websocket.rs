@@ -37,6 +37,11 @@ fn close_frame(code: u16) -> Vec<u8> {
 fn echo_server() -> ServerBuilder {
   ServerBuilder::default().router(|rt| rt.ws_route_get("/ws", echo)).expect("WebSocket route")
 }
+fn echo_server_limited(max_size: usize) -> ServerBuilder {
+  ServerBuilder::default()
+    .router(|rt| rt.with_max_websocket_message_size(max_size).ws_route_get("/ws", echo))
+    .expect("WebSocket route")
+}
 
 /// Sends the client frames after the handshake.
 /// Returns the result of the connection and everything the server sent after the handshake.
@@ -99,7 +104,7 @@ fn test_fragments_exceeding_the_default_limit_are_rejected() {
 
 #[test]
 fn test_configured_limit() {
-  let server = echo_server().with_max_websocket_message_size(4).build();
+  let server = echo_server_limited(4).build();
   // The limit is inclusive, applies per message and does not count control frames.
   let (result, sent) = exchange(
     &server,
@@ -120,7 +125,7 @@ fn test_configured_limit() {
   assert_eq!(result.expect_err("server limit").kind(), ErrorKind::InvalidData);
 
   let server = ServerBuilder::builder(|builder| {
-    builder.with_max_websocket_message_size(5).router(|rt| rt.ws_route_get("/ws", echo_max_4_bytes))
+    builder.router(|rt| rt.with_max_websocket_message_size(5).ws_route_get("/ws", echo_max_4_bytes))
   })
   .expect("server with receiver override");
   let (result, sent) = exchange(&server, &[frame(0x02, b"1234"), frame(0x80, b"5")]);

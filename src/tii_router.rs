@@ -513,6 +513,8 @@ pub(crate) struct DefaultRouter {
 
   /// Called when an error in any of the above occurs.
   error_handler: ErrorHandler,
+
+  max_websocket_message_size: usize,
 }
 
 impl Debug for DefaultRouter {
@@ -570,6 +572,7 @@ impl DefaultRouter {
     method_not_allowed_handler: NotRouteableHandler,
     unsupported_media_type_handler: NotRouteableHandler,
     error_handler: ErrorHandler,
+    max_websocket_message_size: usize,
   ) -> Self {
     let mut routeables = Vec::new();
     for x in routes.iter() {
@@ -592,6 +595,7 @@ impl DefaultRouter {
       method_not_allowed_handler,
       unsupported_media_type_handler,
       error_handler,
+      max_websocket_message_size,
     }
   }
 
@@ -599,7 +603,6 @@ impl DefaultRouter {
     &self,
     stream: &dyn ConnectionStream,
     request: &mut RequestContext,
-    max_message_size: usize,
   ) -> TiiResult<RouterWebSocketServingResponse> {
     //TODO this fn is too long and has significant duplicate parts with normal http serving.
     //TODO consolidate both impls and split it into smaller sub fn's
@@ -672,7 +675,8 @@ impl DefaultRouter {
 
           resp.write_to(request.id(), HttpVersion::Http11, stream)?; //Errors here are fatal
 
-          let (sender, receiver) = crate::new_web_socket_stream(stream, max_message_size);
+          let (sender, receiver) =
+            crate::new_web_socket_stream(stream, self.max_websocket_message_size);
           handler.handler.serve(request, receiver, sender)?;
           Ok(RouterWebSocketServingResponse::HandledWithProtocolSwitch)
         }
@@ -831,9 +835,8 @@ impl Router for DefaultRouter {
     &self,
     stream: &dyn ConnectionStream,
     request: &mut RequestContext,
-    max_message_size: usize,
   ) -> TiiResult<RouterWebSocketServingResponse> {
-    self.serve_ws(stream, request, max_message_size)
+    self.serve_ws(stream, request)
   }
 }
 
@@ -849,8 +852,7 @@ where
     &self,
     stream: &dyn ConnectionStream,
     request: &mut RequestContext,
-    max_message_size: usize,
   ) -> TiiResult<RouterWebSocketServingResponse> {
-    Arc::as_ref(self).serve_websocket(stream, request, max_message_size)
+    Arc::as_ref(self).serve_websocket(stream, request)
   }
 }
