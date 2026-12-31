@@ -1,9 +1,8 @@
 use log::info;
 use rustls::ServerConfig;
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::Identity;
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls_pemfile::{certs, private_key};
-use std::io::{BufReader, Cursor};
 use std::sync::Arc;
 use tii::MimeType;
 use tii::RequestContext;
@@ -14,46 +13,31 @@ use tii::extras;
 use tii::extras::{Connector, ConnectorMeta};
 
 fn load_certs() -> Vec<CertificateDer<'static>> {
-  let keyfile = include_bytes!("ssl/cert.pem").to_vec(); //Use a real cert!
-  let mut reader = BufReader::new(Cursor::new(keyfile));
-  let n: Vec<_> = certs(&mut reader).map(|e| e.unwrap()).collect();
-  n
+  //Use a real cert!
+  CertificateDer::pem_slice_iter(include_bytes!("ssl/cert.pem")).map(|e| e.unwrap()).collect()
 }
 
 fn load_private_key() -> PrivateKeyDer<'static> {
-  let keyfile = include_bytes!("ssl/key.pem").to_vec(); //Use a real key!
-
-  let mut reader = BufReader::new(Cursor::new(keyfile));
-  private_key(&mut reader)
-    .expect("Cannot read private key file")
+  //Use a real key!
+  PrivateKeyDer::from_pem_slice(include_bytes!("ssl/key.pem"))
     .expect("Cannot read private key file")
 }
 
 fn create_rust_tls_server_config() -> Arc<ServerConfig> {
-  let certs = load_certs();
+  let identity = Identity::from_cert_chain(load_certs()).expect("Error");
   let key = load_private_key();
 
-  let provider = CryptoProvider::get_default().expect("No TLS provider installed");
-  let config = ServerConfig::builder_with_provider(provider.clone())
-    .with_safe_default_protocol_versions()
-    .expect("TLS provider does not support the default protocol versions")
+  // Use a different tls provider if you so desire at your convenience.
+  // This one needs a C compiler. Other providers may have different requirements.
+  let config = ServerConfig::builder(Arc::new(rustls_aws_lc_rs::DEFAULT_PROVIDER))
     .with_no_client_auth()
-    .with_single_cert(certs, key)
-    .expect("Invalid certificate or private key");
+    .with_single_cert(Arc::new(identity), key)
+    .expect("Error");
   Arc::new(config)
 }
 
 fn main() -> TiiResult<()> {
   trivial_log::init_std(log::LevelFilter::Debug).unwrap();
-
-  // Use a different tls provider if you so desire at your convenience.
-  // Different providers require you to install native dependencies/c-compilers etc.
-  // This one only needs pure rust and therefore works on any os/env out of the box.
-  // It does, however, only work on x86_64/aarch64 so this example will not work on other cpu targets.
-  #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-  {
-    rustls_graviola::default_provider().install_default().unwrap();
-  }
 
   let app =
     ServerBuilder::builder_arc(|builder| builder.router(|r| r.route_any("/tls", tls_route)))?;

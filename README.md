@@ -228,7 +228,7 @@ the entire source before beginning to produce an output is not acceptable.
 
 ## Use your own Thread Pool
 By default, whenever tii needs to spawn a thread it uses `thread::Builder::new().spawn` to spawn a new thread.
-Tii does not do or need this by default, only if you enable and use some features such as "rust-tls" or "extras" then
+Tii does not do or need this by default, only if you enable and use some features such as "extras" then
 some functions will offer a way for you to pass a thread pool. It is very obvious to the user when this is the case.
 
 Your custom thread pool will have to implement the tii::ThreadAdapter trait. This trait requires your implementation

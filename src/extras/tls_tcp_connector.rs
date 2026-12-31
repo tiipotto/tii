@@ -3,7 +3,7 @@ use crate::extras::{Connector, ConnectorMeta, CONNECTOR_SHUTDOWN_FLAG_POLLING_IN
 use crate::functional_traits::DefaultThreadAdapter;
 use crate::{ConnectionStream, Server, ThreadAdapter, TiiResult, TlsStream};
 use listener_poll::PollEx;
-use rustls::{ServerConfig, ServerConnection};
+use rustls::{Connection, ServerConfig, ServerSide, Tcp};
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,10 +101,9 @@ impl Adapter<TcpListener, TcpStream> for TlsTcpConnector {
   fn tls(
     stream: TcpStream,
     initial_data: &[u8],
-    scon: ServerConnection,
-    spawner: &dyn ThreadAdapter,
+    scon: Connection<ServerSide, Tcp>,
   ) -> io::Result<Box<dyn ConnectionStream>> {
-    TlsStream::create_with_initial_data(stream, initial_data, scon, spawner)
+    TlsStream::create_with_initial_data(stream, initial_data, scon)
   }
 
   fn plain(stream: TcpStream, initial_data: &[u8]) -> Box<dyn ConnectionStream> {
