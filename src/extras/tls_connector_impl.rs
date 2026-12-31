@@ -9,8 +9,7 @@ pub(crate) trait Adapter<Listener: Send + Sync + 'static, Stream: Send + Sync + 
   fn tls(
     stream: Stream,
     initial_data: &[u8],
-    scon: ServerConnection,
-    spawner: &dyn ThreadAdapter,
+    scon: Connection<ServerSide, Tcp>,
   ) -> io::Result<Box<dyn ConnectionStream>>;
   fn plain(stream: Stream, initial_data: &[u8]) -> Box<dyn ConnectionStream>;
   fn meta_tls() -> ConnectorMeta;
@@ -24,7 +23,7 @@ use crate::tii_error::TiiResult;
 use crate::tii_server::Server;
 use crate::{error_log, info_log, trace_log, ConnectionStream};
 use defer_heavy::defer;
-use rustls::{ServerConfig, ServerConnection};
+use rustls::{Connection, ServerConfig, ServerSide, Tcp};
 use std::io;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +72,6 @@ struct TlsConnectorConnectionHandler<
   this_connection: u128,
   server_clone: Arc<Server>,
   tls_config: Arc<ServerConfig>,
-  thread_adapter: Arc<dyn ThreadAdapter>,
   permit_plain_text: bool,
   _phantom1: PhantomData<Listener>,
   _phantom2: PhantomData<A>,
@@ -83,8 +81,8 @@ impl<Listener: Send + Sync, Stream: Send + 'static + Sync, A: Adapter<Listener, 
   TlsConnectorConnectionHandler<Listener, Stream, A>
 {
   fn handle_tls_connection(&self, stream: Stream, initial_data: &[u8]) {
-    let tls_stream = match ServerConnection::new(self.tls_config.clone()) {
-      Ok(tls_con) => match A::tls(stream, initial_data, tls_con, self.thread_adapter.as_ref()) {
+    let tls_stream = match Connection::<ServerSide, Tcp>::new(self.tls_config.clone()) {
+      Ok(tls_con) => match A::tls(stream, initial_data, tls_con) {
         Ok(conn) => conn,
         Err(err) => {
           error_log!(
@@ -266,7 +264,6 @@ impl<Listener: Send + Sync, Stream: Send + 'static + Sync, A: Adapter<Listener, 
         this_connection,
         server_clone: self.tii_server.clone(),
         tls_config: self.config.clone(),
-        thread_adapter: self.thread_adapter.clone(),
         permit_plain_text: self.permit_plain_text,
         _phantom1: Default::default(),
         _phantom2: Default::default(),
@@ -444,7 +441,7 @@ impl<Listener: Send + Sync, Stream: Send + 'static + Sync, A: Adapter<Listener, 
     permit_plain_text: bool,
   ) -> TiiResult<Self> {
     //Check if the rust-tls server config is "valid".
-    let _ = ServerConnection::new(config.clone())?;
+    let _ = Connection::<ServerSide, Tcp>::new(config.clone())?;
 
     let thread_adapter = Arc::new(thread_adapter);
     let inner = Arc::new(TlsConnectorInner {
