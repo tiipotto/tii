@@ -279,6 +279,7 @@ Nothing in Tii will ever depend on anything in `extras`.
 ### WebSockets
 
 WebSockets are tested with [Autobahn](https://github.com/crossbario/autobahn-testsuite).
+Currently: 151/206. No crashes.
 See the [config](./config/fuzzingclient.json) for the current status (over time, less will be excluded).
 
 ```bash
@@ -294,6 +295,25 @@ docker run --rm \
     --name fuzzingclient \
     docker.io/crossbario/autobahn-testsuite \
     wstest -m fuzzingclient -s /config/fuzzingclient.json
+```
+
+### HTTP/1.1
+
+HTTP/1.1 is tested with [Http11Probe](https://github.com/http-arena/Http11Probe).
+See the [Dockerfile](./config/http11probe/Dockerfile) for the tested revision.
+
+```bash
+cargo run --manifest-path examples/Cargo.toml --bin echo_server
+```
+
+```bash
+mkdir -p reports
+docker build -t http11probe config/http11probe
+docker run --rm \
+    -v "$PWD/reports:/reports:z" \
+    --network host \
+    --name http11probe \
+    http11probe --host 127.0.0.1 --output /reports/http11probe.json
 ```
 
 ## Special Thanks
