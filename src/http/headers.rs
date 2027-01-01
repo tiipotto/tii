@@ -1,6 +1,7 @@
 //! Provides functionality for handling HTTP headers.
 
 use std::fmt::Display;
+use std::hash::{Hash, Hasher};
 
 /// Represents a collection of headers as part of a request or response.
 ///
@@ -122,7 +123,7 @@ impl HttpHeader {
 
 /// Represents a header received in a request.
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum HttpHeaderName {
   /// Informs the server about the types of data that can be sent back.
   Accept,
@@ -228,7 +229,7 @@ pub enum HttpHeaderName {
   /// Makes a range request conditional on the entity being unchanged.
   IfRange,
 
-  /// Custom header with a lowercase name
+  /// Custom header. The name keeps its original case, but is compared case-insensitively.
   Custom(String),
 }
 
@@ -421,6 +422,20 @@ impl HttpHeaderName {
   }
 }
 
+impl PartialEq for HttpHeaderName {
+  fn eq(&self, other: &Self) -> bool {
+    self.to_str().eq_ignore_ascii_case(other.to_str())
+  }
+}
+
+impl Eq for HttpHeaderName {}
+
+impl Hash for HttpHeaderName {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.to_str().to_ascii_lowercase().hash(state);
+  }
+}
+
 impl PartialOrd for HttpHeaderName {
   fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
     Some(self.cmp(other))
@@ -429,7 +444,7 @@ impl PartialOrd for HttpHeaderName {
 
 impl Ord for HttpHeaderName {
   fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-    self.to_str().cmp(other.to_str())
+    self.to_str().to_ascii_lowercase().cmp(&other.to_str().to_ascii_lowercase())
   }
 }
 

@@ -288,7 +288,7 @@ impl AcceptQualityMimeType {
       let mut q = None;
       let mut charset = None;
       for raw_part in iter.map(str::trim) {
-        if raw_part.starts_with("q=") {
+        if raw_part.starts_with("q=") || raw_part.starts_with("Q=") {
           if q.is_some() {
             // Multiple q
             return None;
@@ -539,7 +539,7 @@ impl AcceptMimeCharset {
       let mut q = None;
 
       while let Some(next) = iter.next().map(str::trim) {
-        if let Some(raw_q) = next.strip_prefix("q=") {
+        if let Some(raw_q) = next.strip_prefix("q=").or_else(|| next.strip_prefix("Q=")) {
           if q.is_some() {
             // Multiple Q
             return None;
@@ -717,6 +717,10 @@ impl MimeGroup {
   ///
   pub fn parse<T: AsRef<str>>(value: T) -> Option<Self> {
     let mut value = value.as_ref();
+    if value.bytes().any(|b| b.is_ascii_uppercase()) {
+      return Self::parse(value.to_ascii_lowercase());
+    }
+
     if let Some((group, _)) = value.split_once("/") {
       value = group;
     }
@@ -1761,7 +1765,12 @@ impl MimeType {
   /// Parses the string value and returns a mime type.
   /// Returns none for invalid mime types.
   pub fn parse<T: AsRef<str>>(value: T) -> Option<Self> {
-    Some(match value.as_ref() {
+    let value = value.as_ref();
+    if value.bytes().any(|b| b.is_ascii_uppercase()) {
+      return Self::parse(value.to_ascii_lowercase());
+    }
+
+    Some(match value {
       "text/css" => MimeType::TextCss,
       "text/html" => MimeType::TextHtml,
       "text/javascript" => MimeType::TextJavaScript,
@@ -1919,11 +1928,6 @@ const fn check_header_byte(char: u8) -> bool {
 
   if char & 0b1000_0000 != 0 {
     //Multibyte utf-8 not permitted, this must be ascii!
-    return false;
-  }
-
-  if char.is_ascii_uppercase() {
-    // Upper case not permitted. (TODO is this correct? In practice ive only ever seen them lower case.)
     return false;
   }
 
