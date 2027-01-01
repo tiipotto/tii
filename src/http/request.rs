@@ -535,7 +535,7 @@ impl RequestHead {
       #[cfg(feature = "log")]
       {
         if log::max_level() == log::Level::Trace {
-          if line.starts_with("Authorization:") {
+          if line.get(..14).is_some_and(|name| name.eq_ignore_ascii_case("Authorization:")) {
             trace_log!("tii: Request {id} next header line: Authorization: ***MASKED***");
           } else {
             trace_log!("tii: Request {id} next header line: {line}");
@@ -829,7 +829,7 @@ impl RequestHead {
     //we have to match "gzip" " gzip," " gzip" "gzip,"
     //as well as the same variant with x-gzip
     //this is not perfect, we should later improve this by parsing the header to an Enum.
-    accept_enc.contains("gzip")
+    accept_enc.to_ascii_lowercase().contains("gzip")
   }
 
   /// Returns the all header values of empty Vec.

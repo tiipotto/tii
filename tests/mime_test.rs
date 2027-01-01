@@ -1,4 +1,7 @@
-use tii::{AcceptMimeType, AcceptQualityMimeType, MimeCharset, MimeGroup, MimeType, QValue};
+use tii::{
+  AcceptMimeCharset, AcceptMimeType, AcceptQualityMimeType, MimeCharset, MimeGroup, MimeType,
+  QValue,
+};
 
 #[test]
 fn test_not_valid() {
@@ -9,9 +12,31 @@ fn test_not_valid() {
   assert!(MimeType::parse("/jpeg").is_none());
   assert!(MimeType::parse("a\0a/bla").is_none());
   assert!(MimeType::parse("image/asäb").is_none());
-  assert!(MimeType::parse("image/JPEG").is_none());
   assert!(MimeType::parse("fubar").is_none());
 }
+
+#[test]
+fn test_parse_ignores_case() {
+  assert_eq!(MimeType::parse("image/JPEG"), Some(MimeType::ImageJpeg));
+  assert_eq!(MimeType::parse("Application/X-Custom"), MimeType::parse("application/x-custom"));
+  assert_eq!(MimeGroup::parse("Text/HTML"), Some(MimeGroup::Text));
+  assert_eq!(MimeGroup::parse("Special"), MimeGroup::parse("special"));
+  assert_eq!(AcceptMimeType::parse("TEXT/*"), Some(AcceptMimeType::GroupWildcard(MimeGroup::Text)));
+}
+
+#[test]
+fn test_quality_ignores_case() {
+  let accept = AcceptQualityMimeType::parse("text/html;Q=0.5, text/plain;q=0.8");
+  assert!(accept.is_some());
+  assert_eq!(accept, AcceptQualityMimeType::parse("text/html;q=0.5, text/plain;q=0.8"));
+
+  let accept_charset = AcceptMimeCharset::parse("utf-8;Q=0.5");
+  assert_eq!(
+    accept_charset,
+    Some(vec![AcceptMimeCharset::new(MimeCharset::Utf8, QValue::from_clamped(500))])
+  );
+}
+
 #[test]
 fn test_valid() {
   assert!(MimeType::parse("image/meep+mop").is_some());

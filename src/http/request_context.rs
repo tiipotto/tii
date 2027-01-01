@@ -327,13 +327,18 @@ impl RequestContext {
         None
       };
 
-    match (
-      req.get_header(&HttpHeaderName::ContentEncoding),
-      req.get_header(&HttpHeaderName::TransferEncoding),
-    ) {
+    let content_encoding =
+      req.get_header(&HttpHeaderName::ContentEncoding).map(str::to_ascii_lowercase);
+    let transfer_encoding =
+      req.get_header(&HttpHeaderName::TransferEncoding).map(str::to_ascii_lowercase);
+
+    match (content_encoding.as_deref(), transfer_encoding.as_deref()) {
       (None, None) => match content_length {
         None => {
-          if req.get_header(&HttpHeaderName::Connection) != Some("keep-alive") {
+          if !req
+            .get_header(&HttpHeaderName::Connection)
+            .is_some_and(|value| value.eq_ignore_ascii_case("keep-alive"))
+          {
             trace_log!(
               "tii: Request {id} did not sent Content-Length header. Assuming that it has no request body. Connection: keep-alive was not explicitly requested, so will send Connection: close");
 
