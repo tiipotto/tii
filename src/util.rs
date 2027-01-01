@@ -1,4 +1,7 @@
+use base64::prelude::BASE64_STANDARD;
+use base64::Engine;
 use libflate::gzip;
+use sha1::{Digest, Sha1};
 use std::io;
 use std::io::Write;
 use std::sync::LockResult;
@@ -145,6 +148,20 @@ mod counter {
     let counter = u128::from(COUNTER.fetch_add(1, Ordering::SeqCst));
     time | counter
   }
+}
+
+/// Calculates the Sec-WebSocket-Accept value for the given Sec-WebSocket-Key.
+pub fn websocket_accept_key(key: &str) -> String {
+  const HANDSHAKE_KEY_CONSTANT: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  BASE64_STANDARD
+    .encode(Sha1::new().chain_update(key).chain_update(HANDSHAKE_KEY_CONSTANT).finalize())
+}
+
+#[cfg(feature = "websocket_client")]
+pub fn random_bytes<const N: usize>() -> crate::TiiResult<[u8; N]> {
+  let mut bytes = [0; N];
+  getrandom::fill(&mut bytes)?;
+  Ok(bytes)
 }
 
 #[cfg(feature = "random_id")]

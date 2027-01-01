@@ -9,6 +9,11 @@ pub use message::*;
 mod ws_stream;
 pub use ws_stream::*;
 
+#[cfg(feature = "websocket_client")]
+mod client;
+#[cfg(feature = "websocket_client")]
+pub use client::*;
+
 mod frame;
 
 /// Close frame status codes defined by [RFC 6455 §7.4.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-7.4.1), excluding reserved values.

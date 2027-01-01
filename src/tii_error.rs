@@ -51,6 +51,15 @@ pub enum RequestHeadParsingError {
   InvalidQueryString(String),
   /// An error occurred during the WebSocket handshake.
   MissingSecWebSocketKeyHeader,
+  #[cfg(feature = "websocket_client")]
+  /// The server answered the web socket upgrade request with this status code instead of 101.
+  WebSocketUpgradeRejected(u16),
+  #[cfg(feature = "websocket_client")]
+  /// The status line or the header with this name does not complete the web socket upgrade.
+  InvalidWebSocketUpgradeResponse(String),
+  #[cfg(feature = "websocket_client")]
+  /// The head of the response to the web socket upgrade request was too long.
+  WebSocketUpgradeResponseTooLong,
 }
 
 impl Display for RequestHeadParsingError {

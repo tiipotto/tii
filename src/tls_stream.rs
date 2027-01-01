@@ -2,12 +2,13 @@ use crate::functional_traits::{DefaultThreadAdapter, ThreadAdapter};
 use crate::stream::{ConnectionStream, ConnectionStreamRead, ConnectionStreamWrite};
 use crate::util::unwrap_poison;
 use rust_tls_duplex_stream::RustTlsDuplexStream;
+use rustls::client::ClientConnectionData;
 use rustls::server::ServerConnectionData;
-use rustls::ServerConnection;
+use rustls::{ClientConnection, ConnectionCommon, ServerConnection, SideData};
 use std::fmt::Debug;
 use std::io;
 use std::io::{Read, Write};
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use unowned_buf::{UnownedReadBuffer, UnownedWriteBuffer};
@@ -129,16 +130,39 @@ impl<T: TlsCapableStream + ?Sized> Write for StreamWrapper<T> {
   }
 }
 
+/// Side of a TLS connection that can be used in a [`TlsStream`].
+pub trait TlsConnection:
+  DerefMut<Target = ConnectionCommon<<Self as TlsConnection>::Data>> + Debug + Send + 'static
+{
+  /// RustTLS state that only this side has.
+  type Data: SideData + 'static;
+}
+
+impl TlsConnection for ServerConnection {
+  type Data = ServerConnectionData;
+}
+
+impl TlsConnection for ClientConnection {
+  type Data = ClientConnectionData;
+}
+
 /// Wrapper struct that wraps a TLS Engine from RustTLS together with a read and write buffers.
-#[derive(Debug, Clone)]
-pub struct TlsStream(Arc<TlsWrapperInner>);
-impl TlsStream {
+#[derive(Debug)]
+pub struct TlsStream<C: TlsConnection = ServerConnection>(Arc<TlsWrapperInner<C>>);
+
+impl<C: TlsConnection> Clone for TlsStream<C> {
+  fn clone(&self) -> Self {
+    Self(self.0.clone())
+  }
+}
+
+impl<C: TlsConnection> TlsStream<C> {
   /// Create a new TlsStream using the given tcp stream.
   /// Calling this fn will create 2 background threads using `thread::Builder::new()::spawn`
   /// The threads are automatically stopped if the returned ConnectionStream is dropped.
   pub fn create_unpooled<S: TlsCapableStream + 'static>(
     tcp: S,
-    tls: ServerConnection,
+    tls: C,
   ) -> io::Result<Box<dyn ConnectionStream>> {
     Self::create(tcp, tls, &DefaultThreadAdapter)
   }
@@ -148,7 +172,7 @@ impl TlsStream {
   /// The tasks automatically return if the returned ConnectionStream is dropped.
   pub fn create<S: TlsCapableStream + 'static>(
     stream: S,
-    tls: ServerConnection,
+    tls: C,
     spawner: &dyn ThreadAdapter,
   ) -> io::Result<Box<dyn ConnectionStream>> {
     Self::create_with_initial_data(stream, &[], tls, spawner)
@@ -159,11 +183,11 @@ impl TlsStream {
   /// The tasks automatically return if the returned ConnectionStream is dropped.
   ///
   /// The initial_data parameter contains data already read from the stream.
-  /// This should be the TLS client hello message or the start of it.
+  /// On a server this should be the TLS client hello message or the start of it.
   pub fn create_with_initial_data<S: TlsCapableStream + 'static>(
     stream: S,
     initial_data: &[u8],
-    tls: ServerConnection,
+    tls: C,
     spawner: &dyn ThreadAdapter,
   ) -> io::Result<Box<dyn ConnectionStream>> {
     let peer = stream.peer_addr()?.to_string();
@@ -192,22 +216,22 @@ impl TlsStream {
 }
 
 #[derive(Debug)]
-struct TlsWrapperInner {
+struct TlsWrapperInner<C: TlsConnection> {
   stream_ref: Arc<dyn TlsCapableStream>,
-  tls: RustTlsDuplexStream<ServerConnection, ServerConnectionData>,
+  tls: RustTlsDuplexStream<C, C::Data>,
   read: Mutex<UnownedReadBuffer<0x4000>>,
   write: Mutex<UnownedWriteBuffer<0x4000>>,
   peer: String,
   local: String,
 }
 
-impl Drop for TlsWrapperInner {
+impl<C: TlsConnection> Drop for TlsWrapperInner<C> {
   fn drop(&mut self) {
     self.stream_ref.shutdown()
   }
 }
 
-impl ConnectionStreamRead for TlsStream {
+impl<C: TlsConnection> ConnectionStreamRead for TlsStream<C> {
   fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
     unwrap_poison(self.0.read.lock())?.read(&mut &self.0.tls, buf)
   }
@@ -249,13 +273,13 @@ impl ConnectionStreamRead for TlsStream {
   }
 }
 
-impl Read for TlsStream {
+impl<C: TlsConnection> Read for TlsStream<C> {
   fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
     unwrap_poison(self.0.read.lock())?.read(&mut &self.0.tls, buf)
   }
 }
 
-impl ConnectionStreamWrite for TlsStream {
+impl<C: TlsConnection> ConnectionStreamWrite for TlsStream<C> {
   fn write(&self, buf: &[u8]) -> io::Result<usize> {
     unwrap_poison(self.0.write.lock())?.write(&mut &self.0.tls, buf)
   }
@@ -289,7 +313,7 @@ impl ConnectionStreamWrite for TlsStream {
   }
 }
 
-impl Write for TlsStream {
+impl<C: TlsConnection> Write for TlsStream<C> {
   fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
     unwrap_poison(self.0.write.lock())?.write(&mut &self.0.tls, buf)
   }
@@ -299,7 +323,7 @@ impl Write for TlsStream {
   }
 }
 
-impl ConnectionStream for TlsStream {
+impl<C: TlsConnection> ConnectionStream for TlsStream<C> {
   fn new_ref(&self) -> Box<dyn ConnectionStream> {
     Box::new(self.clone()) as Box<dyn ConnectionStream>
   }

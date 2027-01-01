@@ -6,7 +6,6 @@ use crate::tii_error::WebsocketError::{
   InvalidFrame, InvalidOpcode, MessageTooBig,
 };
 use crate::tii_error::{TiiError, TiiResult};
-use crate::util;
 
 /// Represents a frame of WebSocket data.
 /// Follows [Section 5.2 of RFC 6455](https://datatracker.ietf.org/doc/html/rfc6455#section-5.2)
@@ -48,48 +47,44 @@ impl Opcode {
 }
 
 impl Frame {
-  /// Creates a new frame with the given parameters.
-  /// Does not mask the payload.
-  pub fn new(opcode: Opcode, payload: Vec<u8>) -> Self {
-    Self {
-      fin: true,
-      rsv: [false; 3],
-      opcode,
-      mask: false,
-      length: payload.len() as u64,
-      masking_key: [0; 4],
-      payload,
-    }
-  }
-
-  /// Directly writes a slice to an output connection without copying the buffer.
+  /// Directly writes a slice to an output connection.
+  /// The buffer is only copied if it has to be masked.
   pub fn write_unowned_payload_frame<T: ConnectionStreamWrite + ?Sized>(
     write: &T,
     opcode: Opcode,
     payload: impl AsRef<[u8]>,
+    masking_key: Option<[u8; 4]>,
   ) -> TiiResult<()> {
     let payload = payload.as_ref();
     let tmp_frame = Self {
       fin: true,
       rsv: [false; 3],
       opcode,
-      mask: false,
+      mask: masking_key.is_some(),
       length: payload.len() as u64,
-      masking_key: [0; 4],
+      masking_key: masking_key.unwrap_or_default(),
       payload: Vec::new(),
     };
 
     tmp_frame.write_to_no_flush(write)?;
-    write.write_all(payload)?;
+    if let Some(masking_key) = masking_key {
+      let mut masked = payload.to_vec();
+      apply_mask(&mut masked, masking_key);
+      write.write_all(&masked)?;
+    } else {
+      write.write_all(payload)?;
+    }
     write.flush()?;
     Ok(())
   }
 
   /// Attempts to read a frame from the given stream, blocking until the frame is read.
   /// Data frames with a payload larger than `max_payload` are rejected before allocating it.
+  /// `expect_mask` is set if the peer is a client.
   pub fn from_stream<T: ConnectionStreamRead + ?Sized>(
     stream: &T,
     max_payload: usize,
+    expect_mask: bool,
   ) -> TiiResult<Self> {
     let mut header: [u8; 2] = [0; 2];
     stream.read_exact(&mut header)?;
@@ -101,10 +96,17 @@ impl Frame {
     let mask = header[1] & 0x80 != 0;
 
     let mut length = u64::from(header[1] & 0x7F);
+    // https://www.rfc-editor.org/rfc/rfc6455#section-5.1
+    // `A client MUST close a connection if it detects a masked frame.`
+    // https://www.rfc-editor.org/rfc/rfc6455#section-5.2
+    // The reserved bits `MUST be 0 unless an extension is negotiated`, which is not supported.
+    if !expect_mask && (mask || rsv.iter().any(|bit| *bit)) {
+      return Err(TiiError::Websocket(InvalidFrame));
+    }
     // https://www.rfc-editor.org/rfc/rfc6455#section-5.5
     // `All control frames MUST have a payload length of 125 bytes or less and MUST NOT be fragmented.`
     let control = matches!(opcode, Opcode::Close | Opcode::Ping | Opcode::Pong);
-    if control && (!fin || rsv.iter().any(|bit| *bit) || !mask || length > 125) {
+    if control && (!fin || rsv.iter().any(|bit| *bit) || mask != expect_mask || length > 125) {
       return Err(TiiError::Websocket(InvalidControlFrame));
     }
     if length == 126 {
@@ -143,12 +145,9 @@ impl Frame {
       stream.read_exact(payload.split_at_mut(start).1)?;
     }
 
-    // Unmask the payload
-    payload
-      .iter_mut()
-      .enumerate()
-      // n % 4 is always 0-3
-      .for_each(|(i, tem)| *tem ^= util::unwrap_some(masking_key.get(i % 4)));
+    if mask {
+      apply_mask(&mut payload, masking_key);
+    }
 
     Ok(Self { fin, rsv, opcode, mask, length, masking_key, payload })
   }
@@ -168,12 +167,6 @@ impl Frame {
       return Err(TiiError::Websocket(InvalidCloseStatusCode(code)));
     }
     std::str::from_utf8(reason).map_err(|err| TiiError::Websocket(InvalidCloseReason(err)))?;
-    Ok(())
-  }
-
-  pub fn write_to<T: ConnectionStreamWrite + ?Sized>(self, write: &T) -> TiiResult<()> {
-    self.write_to_no_flush(write)?;
-    write.flush()?;
     Ok(())
   }
 
@@ -209,6 +202,12 @@ impl Frame {
     // Write the payload and return
     write.write_all(&self.payload)?;
     Ok(())
+  }
+}
+
+fn apply_mask(payload: &mut [u8], masking_key: [u8; 4]) {
+  for chunk in payload.chunks_mut(masking_key.len()) {
+    chunk.iter_mut().zip(masking_key).for_each(|(byte, mask)| *byte ^= mask);
   }
 }
 
@@ -337,7 +336,8 @@ mod test {
     bytes.extend(FRAME_2_BYTES);
 
     let stream = MockStream::with_data(bytes);
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
+    let frame =
+      Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX, true).unwrap();
 
     let expected_frame = Frame {
       fin: false,
@@ -355,7 +355,8 @@ mod test {
   #[test]
   fn test_continuation_frame() {
     let stream = MockStream::with_data(FRAME_2_BYTES.to_vec());
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
+    let frame =
+      Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX, true).unwrap();
 
     let expected_frame = Frame {
       fin: true,
@@ -373,7 +374,8 @@ mod test {
   #[test]
   fn test_standalone_frame() {
     let stream = MockStream::with_data(STANDALONE_FRAME_BYTES.to_vec());
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
+    let frame =
+      Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX, true).unwrap();
 
     let expected_frame = Frame {
       fin: true,
@@ -395,7 +397,8 @@ mod test {
     bytes.extend(vec![b'x' ^ 0x69; 256]);
 
     let stream = MockStream::with_data(bytes);
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
+    let frame =
+      Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX, true).unwrap();
 
     let expected_frame = Frame {
       fin: true,
@@ -418,7 +421,8 @@ mod test {
 
     let stream = MockStream::with_data(bytes);
 
-    let frame = Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX).unwrap();
+    let frame =
+      Frame::from_stream(stream.into_connection_stream().as_ref(), usize::MAX, true).unwrap();
 
     let expected_frame = Frame {
       fin: true,
@@ -435,19 +439,15 @@ mod test {
 
   #[test]
   fn test_write() {
-    let frame = Frame {
-      fin: true,
-      rsv: [false; 3],
-      opcode: Opcode::Text,
-      mask: false,
-      masking_key: [0; 4],
-      length: 11,
-      payload: b"hello world".to_vec(),
-    };
-
     let ms = MockStream::with_data(Vec::new());
     let stream = ms.clone().into_connection_stream();
-    frame.write_to(stream.as_stream_write()).unwrap();
+    Frame::write_unowned_payload_frame(
+      stream.as_stream_write(),
+      Opcode::Text,
+      b"hello world",
+      None,
+    )
+    .unwrap();
     let bytes: Vec<u8> = ms.copy_written_data();
 
     assert_eq!(bytes, UNMASKED_BYTES.to_vec());

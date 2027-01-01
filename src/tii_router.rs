@@ -15,9 +15,7 @@ use crate::{warn_log, HttpHeaderName};
 use crate::{AcceptMimeTypeWithCharset, HttpVersion, MimeCharset, MimeTypeWithCharset};
 use crate::{HttpMethod, ResponseContext};
 use crate::{Response, StatusCode};
-use base64::Engine;
 use regex::{Error, Regex};
-use sha1::{Digest, Sha1};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Display, Formatter};
@@ -531,19 +529,13 @@ impl Debug for DefaultRouter {
 
 /// Performs the WebSocket handshake.
 fn websocket_handshake(request: &RequestContext) -> TiiResult<Response> {
-  const HANDSHAKE_KEY_CONSTANT: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
   // Get the handshake key header
   let handshake_key = request
     .get_header("Sec-WebSocket-Key")
     .ok_or(RequestHeadParsingError::MissingSecWebSocketKeyHeader)?;
 
   // Calculate the handshake response
-  let sha1 =
-    Sha1::new().chain_update(handshake_key).chain_update(HANDSHAKE_KEY_CONSTANT).finalize();
-  let sec_websocket_accept = base64::prelude::BASE64_STANDARD.encode(sha1);
-
-  //let sec_websocket_accept = sha1.encode();
+  let sec_websocket_accept = util::websocket_accept_key(handshake_key);
 
   // Serialise the handshake response
   let response = Response::new(StatusCode::SwitchingProtocols)

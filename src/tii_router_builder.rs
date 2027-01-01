@@ -9,6 +9,7 @@ use crate::functional_traits::{
   WebsocketEndpoint,
 };
 use crate::tii_builder::EntityHttpEndpoint;
+use crate::websocket::DEFAULT_MAX_WEBSOCKET_MESSAGE_SIZE;
 use crate::{AcceptMimeType, RequestBody};
 use crate::{AcceptMimeTypeWithCharset, MimeCharset, MimeTypeWithCharset, TiiResult};
 use crate::{AsRequestState, RequestContext};
@@ -20,8 +21,6 @@ use crate::{WebsocketReceiver, WebsocketSender};
 use std::any::Any;
 use std::collections::HashSet;
 use std::sync::Arc;
-
-const DEFAULT_MAX_WEBSOCKET_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
 /// Represents a sub-app to run for a specific host.
 pub struct RouterBuilder {
